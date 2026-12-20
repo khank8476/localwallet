@@ -2,6 +2,8 @@ import { fetchJson } from "../../core/http.js";
 import { mnemonicToSeed } from "../../core/seed.js";
 import { getXmrConfig } from "./config.js";
 import { bip39SeedToXmrSeed32, deriveMoneroKeysFromSeed, deriveMoneroSubaddress } from "./keys.js";
+import { prepareMoneroSignRequest, selectRingDecoys } from "./tx-prepare.js";
+import { signMoneroRingCtTx } from "./wasm-bridge.js";
 
 // Monero Base58 alphabet excludes 0, O, I, l
 const XMR_BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]+$/;
@@ -131,6 +133,74 @@ export function createXmrAdapter(env) {
           priority: "—",
           source: "Connect /api/xmr proxy",
         };
+      }
+    },
+
+    async fetchDecoyOutputs(outputIndices) {
+      const outputs = outputIndices.map((index) => ({ amount: 0, index }));
+      return fetchJson(cfg.proxyBase, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ method: "get_outs", outputs }),
+      });
+    },
+
+    async fetchTransactions(txHashes) {
+      return fetchJson(cfg.proxyBase, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ method: "get_transactions", txs_hashes: txHashes }),
+      });
+    },
+
+    async fetchBlockHeaders(startHeight, endHeight) {
+      return fetchJson(cfg.proxyBase, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          method: "get_block_headers_range",
+          params: { start_height: startHeight, end_height: endHeight },
+        }),
+      });
+    },
+
+    async prepareAndSignTx({
+      mnemonic,
+      destination,
+      amountStr,
+      feePerByte = 20000,
+      scannedOutputs = [],
+      totalChainOutputs = 0,
+    }) {
+      const cleanDest = validateXmrAddress(destination, cfg.networkName);
+      const bip39Seed = await mnemonicToSeed(mnemonic);
+      const xmrSeed = bip39SeedToXmrSeed32(bip39Seed, cfg.derivationPath, cfg.networkName);
+      bip39Seed.fill(0);
+      const keys = deriveMoneroKeysFromSeed(xmrSeed, cfg.networkName);
+      xmrSeed.fill(0);
+
+      const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+      try {
+        const inputsWithDecoys = [];
+        for (const out of scannedOutputs) {
+          const ring = selectRingDecoys(out.globalOutputIndex, totalChainOutputs);
+          const decoyData = await this.fetchDecoyOutputs(ring);
+          inputsWithDecoys.push({ ...out, ringIndices: ring, decoys: decoyData?.outs || [] });
+        }
+        const request = prepareMoneroSignRequest({
+          network: cfg.networkName,
+          spendPubHex: toHex(keys.spendPub),
+          spendKeyHex: toHex(keys.spendSec),
+          viewKeyHex: toHex(keys.viewSec),
+          destination: cleanDest,
+          amountStr,
+          feePerByte,
+          inputs: inputsWithDecoys,
+        });
+        return await signMoneroRingCtTx(request);
+      } finally {
+        keys.spendSec.fill(0);
+        keys.viewSec.fill(0);
       }
     },
 

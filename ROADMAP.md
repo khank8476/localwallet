@@ -24,7 +24,7 @@
 | **XLM** | ✅ | ✅ | — | ✅ | ✅ Live | `G...`, Horizon sequence fetch + canonical XDR `Payment` sign & broadcast. |
 | **XNO** | ✅ | ✅ | — | ✅ | ✅ Live | `nano_...`, Rainstorm frontier/PoW + Blake2b-512 Ed25519 state-block sign & publish. |
 | **TON** | ✅ | ✅ | ✅ Jetton | ✅ | ✅ Live | Canonical `wallet v4r2` `StateInit` addresses (`UQ...`/`0Q...`), official BoC SHA-256 verified (`feb5ff68…dabd5c0`), zero-dep BoC serializer + parser, auto-deploy `StateInit` on `seqno === 0`, `USDT` Jetton (`op 0x0f8a7ea5`), Toncenter balance/seqno/history & TonAPI Jetton lookup live. |
-| **XMR** | ✅ | ❌ | — | ❌ | ❌ | Real `4...`/`5...` + encrypted Feather-style `8...`/`7...` subaddresses (`#0` hidden), spend/view key export, view-tag scanner & CVTS parser. Needs `monero-oxide` WASM build. |
+| **XMR** | ✅ | ⏳ | — | ⏳ | ⏳ | Real `4...`/`5...` + encrypted Feather-style `8...`/`7...` subaddresses (`#0` hidden), spend/view key export, view-tag scanner & CVTS parser, `monero-oxide v0.1.0` + `monero-wallet v0.2.0` WASM core (`142 KB`, `validate_address` & view-only `derive_address`), decoy sampler (`ring_size = 16`), and bounded `/api/xmr` RPC (`get_outs`, `get_transactions`, `get_block_headers_range`). Needs full stagenet-tested `SignableTransaction` CLSAG/BP+ emission. |
 
 **Current Totals:** **16 / 17** live send+receive in UI · **16 / 17** live balance & history · **17 / 17** real address derivation, checksum validation & offline QR.
 
@@ -43,7 +43,9 @@
 ---
 
 ## Remaining Work
-- [ ] **XMR RingCT WASM:** Install `wasm32-unknown-unknown` + `wasm-pack`, compile `monero-oxide` → WASM, call `registerXmrWasm(module)`.
+- [x] **XMR Rust WASM Toolchain & Core (`monero-oxide v0.1.0` + `monero-wallet v0.2.0`):** Compiled cleanly (`142 KB` `.wasm`, `wasm-opt = false`, `getrandom` `js` feature, zero-network, Web Crypto `rng_seed_hex` → `ChaCha20Rng`, `zeroize` key wiping, CSP `'wasm-unsafe-eval'`, `dist/assets/` bundling), `validate_address`, view-only `derive_address`, `selectRingDecoys` (`ring_size = 16`), and bounded `/api/xmr` RPC (`get_outs`, `get_transactions`, `get_block_headers_range`).
+- [ ] **XMR End-to-End RingCT Emission:** Wire scanned spendable outputs + fetched decoys into `monero_wallet::send::SignableTransaction` inside `xmr-wasm/src/lib.rs` and test end-to-end on Monero **stagenet** before mainnet use.
+- [ ] **Live Mempool & Incoming TX Monitor (SSE):** Real-time Server-Sent Events / streaming updates for incoming deposits and confirmation status without page refresh.
 - [x] **TON Canonical `wallet_v4r2` Code BoC:** Official compiled BoC wired in `src/chains/ton/v4r2-code.js` and SHA-256 verified bit-for-bit against `feb5ff6820e2ff0d9483e7e0d62c817d846789fb4ae580c878866d959dabd5c0`. *Note: `localwallet` uses BIP-39 (`m/44'/607'/0'`, Ledger/Trust standard); Tonkeeper/MyTonWallet use TON's separate 24-word mnemonic, though addresses are real mainnet `v4r2` contracts that send/receive seamlessly with Tonkeeper & exchanges.*
 - [ ] **Additional Privacy Coins:** `ZEC` (transparent `t1...` / shielded WASM), `FIRO`.
 - [ ] **Cross-Chain Swap (`BTC ↔ XMR ↔ USDC`)** via `api/swap.js`.
