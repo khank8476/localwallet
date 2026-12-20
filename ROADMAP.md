@@ -1,60 +1,52 @@
 # localwallet Roadmap
 
-> **Rule:** Finish **one blockchain completely** (keys, receive, QR, proxy API, balance scan, send/broadcast, tests) before enabling the next in the UI. Keep roadmap notes here—never on the user-facing website.
+> **Rule:** Keep honest status right here—never put developer notes on the user-facing website.
+
+---
+
+## Honest Per-Chain Status Table (All 17 Blockchains)
+
+| Chain | Receive & QR | Live Balance | Tokens | History | Send in UI | Status Notes |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **BTC** | ✅ | ✅ | — | ✅ | ✅ Live | BIP-84 (`bc1q`/`tb1q`), official vector verified, PSBT signing & broadcast live. |
+| **LTC** | ✅ | ✅ | — | ✅ | ✅ Live | BIP-84 (`ltc1q`/`tltc1q`), Litecoin Space proxy, SegWit signing & broadcast live. |
+| **ETH** | ✅ | ✅ | ✅ ERC-20 | ✅ | ✅ Live | EIP-55 vector verified, EIP-1559 native + `USDC`/`USDT`/`DAI`, Blockscout v2 history. |
+| **Base** | ✅ | ✅ | ✅ ERC-20 | ✅ | ✅ Live | `chainId: 8453` / Sepolia `84532`, native + `USDC`/`DAI`, Blockscout v2 history. |
+| **Arbitrum** | ✅ | ✅ | ✅ ERC-20 | ✅ | ✅ Live | `chainId: 42161` / Sepolia `421614`, native + `USDC`/`USDT`/`DAI`, Blockscout v2 history. |
+| **Optimism** | ✅ | ✅ | ✅ ERC-20 | ✅ | ✅ Live | `chainId: 10` / Sepolia `11155420`, native + `USDC`/`USDT`/`DAI`, Blockscout v2 history. |
+| **Polygon** | ✅ | ✅ | ✅ ERC-20 | ✅ | ✅ Live | `chainId: 137` / Amoy `80002`, native `POL` + `USDC`/`USDT`/`DAI`, Blockscout v2 history. |
+| **Gnosis** | ✅ | ✅ | ✅ ERC-20 | ✅ | ✅ Live | `chainId: 100` / Chiado `10200`, native `xDAI` + `USDC`, Blockscout v2 history. |
+| **DOGE** | ✅ | ✅ | — | ✅ | ✅ Live | P2PKH (`D...`), Blockchair UTXO + prev-tx fetch, local signing & broadcast live. |
+| **DASH** | ✅ | ✅ | — | ✅ | ✅ Live | P2PKH (`X...`), Blockchair UTXO + prev-tx fetch, local signing & broadcast live. |
+| **BCH** | ✅ | ✅ | — | ✅ | ✅ Live | CashAddr (`bitcoincash:q...`), `SIGHASH_FORKID` (`0x41`) signing, balance & history live. |
+| **SOL** | ✅ | ✅ | ✅ SPL | ✅ | ✅ Live | Ed25519 native + SPL ATA `USDC`/`USDT` signing, live blockhash & history. |
+| **TRX** | ✅ | ✅ | ✅ TRC-20 | ✅ | ✅ Live | `T...`, `USDT`/`USDC`, TronGrid build + local `txID` tamper check + secp256k1 sign & broadcast. |
+| **XLM** | ✅ | ✅ | — | ✅ | ✅ Live | `G...`, Horizon sequence fetch + canonical XDR `Payment` sign & broadcast. |
+| **XNO** | ✅ | ✅ | — | ✅ | ✅ Live | `nano_...`, Rainstorm frontier/PoW + Blake2b-512 Ed25519 state-block sign & publish. |
+| **TON** | ✅ | ✅ | ✅ Jetton | ✅ | ✅ Live | Canonical `wallet v4r2` `StateInit` addresses (`UQ...`/`0Q...`), official BoC SHA-256 verified (`feb5ff68…dabd5c0`), zero-dep BoC serializer + parser, auto-deploy `StateInit` on `seqno === 0`, `USDT` Jetton (`op 0x0f8a7ea5`), Toncenter balance/seqno/history & TonAPI Jetton lookup live. |
+| **XMR** | ✅ | ❌ | — | ❌ | ❌ | Real `4...`/`5...` + encrypted Feather-style `8...`/`7...` subaddresses (`#0` hidden), spend/view key export, view-tag scanner & CVTS parser. Needs `monero-oxide` WASM build. |
+
+**Current Totals:** **16 / 17** live send+receive in UI · **16 / 17** live balance & history · **17 / 17** real address derivation, checksum validation & offline QR.
 
 ---
 
 ## Core Platform & Security — **COMPLETE**
-- [x] Zero-tracker vintage UI (`18px` base Inter-style sans-serif, mobile-responsive, **Lantern Owl** SVG mascot & favicon).
-- [x] Horizontally scrollable, mouse-draggable, wheel-scrollable, keyboard-accessible network bar + **Overview · Send · Activity · Backup** tabs.
-- [x] Strict `staging` vs `production` isolation (`src/core/env.js`): namespaced `localStorage` keys + `env` bound inside AES-GCM AAD.
-- [x] Encrypted vault (`src/core/vault.js`): `PBKDF2-SHA256` (600k iterations) + 32B random salt + `AES-GCM-256` + 12B random IV + downgrade/tamper guard.
-- [x] Brute-force unlock backoff throttle (`src/core/throttle.js`) + 5-minute auto-lock + 30-second auto-hide & PIN re-auth for **Reveal Seed**.
-- [x] Encrypted backup **Export / Import** with strict schema & prototype-pollution validation.
-- [x] Zero-dependency offline ISO/IEC 18004 SVG QR generator (`src/core/qr.js`).
-- [x] Supply-chain safety: `.npmrc` (`ignore-scripts=true`, `save-exact=true`, `audit-level=moderate`), exact-pinned `@scure/*` + `esbuild`, 0 vulnerabilities.
-- [x] Single-file production bundle (`scripts/build.mjs` → `dist/app.js`), strict CSP, `vercel.json` & Cloudflare `_headers`.
-- [x] Local dev server (`dev-server.mjs`) running both `dist/` and local `/api/*` proxies.
-- [x] Adversarial hack & release audit test suites (**36/36 tests passing**).
+- [x] AES-GCM-256 + PBKDF2-SHA256 (`600,000` rounds) + 32B salt + 12B IV + AAD downgrade/cross-env guard.
+- [x] Non-extractable in-memory session `CryptoKey` (1-click saves, zero plaintext PIN in RAM).
+- [x] Unlock backoff throttle, Enter/Go keyboard unlock, 5-min auto-lock, 30-sec auto-hide & PIN re-auth for **Reveal Keys**.
+- [x] Encrypted Backup **Export / Import**, **Encrypted Address Book**, **Custom RPC / `Nodes` Modal**.
+- [x] Zero-dep offline SVG QR generator, responsive `375px → 2560px` vintage UI.
+- [x] Searchable **`All (17)`** picker + drag/wheel scrollable bar + curated **Overview · Send · Activity · Backup** tabs.
+- [x] Single-file bundle (`scripts/build.mjs` → `dist/app.js`), strict CSP, `vercel.json` & Cloudflare `_headers`.
+- [x] Open-source ready: `MIT` `LICENSE`, `.github/FUNDING.yml`, clean `README.md`.
 
 ---
 
-## Chain 1: Bitcoin (`BTC`) — **COMPLETE**
-- [x] Real BIP-39 12/24-word mnemonic & checksum validation (`src/core/seed.js`).
-- [x] Real BIP-84 Native SegWit derivation: `staging` → **Testnet (`tb1q...`)**, `production` → **Mainnet (`bc1q...`)**.
-- [x] Official BIP-84 reference vector verified bit-for-bit.
-- [x] Stateless proxy (`api/btc.js`) with SSRF allowlist: balance, fees, history, UTXOs, hex-validated `POST /tx`.
-- [x] Live **Receive + Offline QR**, **Recent Activity**, and **UTXO selection → local PSBT signing → broadcast**.
-- [x] Cross-network, dust, fee-rate, and insufficient-balance hack tests.
-
----
-
-## Chain 2: Monero (`XMR`) — **COMPLETE (Except RingCT WASM Crate)**
-- [x] Strict `staging` (**Stagenet `5`/`7`**) vs `production` (**Mainnet `4`/`8`**) separation (`src/chains/xmr/config.js`).
-- [x] Real 95-char Ed25519 keys & CryptoNote Base58 standard addresses (`4...`/`5...`) + **real subaddresses (`8...`/`7...`)** (`src/chains/xmr/keys.js`) + **`New Subaddress`** button in Overview tab.
-- [x] Offline QR code rendering for 95-char addresses & subaddresses.
-- [x] Address validator blocking wrong lengths, forbidden Base58 chars (`0`/`O`/`I`/`l`), and cross-network mixups.
-- [x] PIN-gated **Private Spend Key & Private View Key** export (compatible with Feather Wallet / Cake Wallet recovery).
-- [x] Compact View-Tag Stream (**CVTS**) 45-byte binary encoder/parser with DoS cap (`src/chains/xmr/cvts.js`).
-- [x] Real Monero cofactor-8 **stealth-address & 1-byte view-tag output scanner** (`src/chains/xmr/scanner.js`) + `filterCvtsCandidates()`.
-- [x] Stateless proxy (`api/xmr.js`): `get_info`, `get_fee_estimate`, **plus** strictly hex-validated `send_raw_transaction` broadcast.
-- [x] Localhost CORS (`http://localhost:3000` + `OPTIONS` preflight) added to `xmr-fastsync-proxy` (`src/http.rs`, `src/proxy.rs`).
-- [x] Clean RingCT WASM plug-in boundary (`src/chains/xmr/wasm-bridge.js`).
-- [ ] **Final Step (Requires Online Rust/WASM Build):** Install `wasm32-unknown-unknown` + `wasm-pack`, compile `monero-oxide` → WASM, and call `registerXmrWasm(module)` for full browser-native **RingCT / Bulletproofs+** transaction signing. *(We intentionally do not hand-roll un-audited RingCT/CLSAG cryptography in JS.)*
-
----
-
-## Chain 3: Litecoin (`LTC`) — **COMPLETE**
-- [x] BIP-84 address derivation (`ltc1q...` mainnet / `tltc1q...` testnet) + validator (`src/chains/ltc/`).
-- [x] Stateless proxy (`api/ltc.js`, Litecoin Space API: balance, fees, history, UTXOs, hex-validated `POST /tx`) + local `/api/ltc` routing in `dev-server.mjs`.
-- [x] Shared local SegWit signing (`buildAndSignUtxoTx` in `src/chains/btc/tx.js`) reused cleanly by both BTC and LTC.
-- [x] Enabled `ltcAdapter` in `src/chains/registry.js` with curated tab copy across **Overview · Send · Activity · Backup**.
-- [x] Unit & hack tests (`tests/ltc.test.mjs`): derivation, local tx signing, cross-network block, `/api/ltc` SSRF/hex guard, and zero copy-leakage check.
-
----
-
-## Later Releases
-- [ ] **Swap Feature (BTC ↔ XMR):** Connect `api/swap.js` to THORChain XMR pools / atomic-swap quotes with slippage & expiry guards.
-- [ ] **Deploy to Vercel** + custom `.online` domain.
-- [ ] **Additional Chains:** `eth`, `usdc-base`, `sol`, `zec`, `arb` (one complete chain at a time).
-- [ ] **Optional Desktop Wrapper (Tauri):** Ship `dist/` outside browser extension reach.
+## Remaining Work
+- [ ] **XMR RingCT WASM:** Install `wasm32-unknown-unknown` + `wasm-pack`, compile `monero-oxide` → WASM, call `registerXmrWasm(module)`.
+- [x] **TON Canonical `wallet_v4r2` Code BoC:** Official compiled BoC wired in `src/chains/ton/v4r2-code.js` and SHA-256 verified bit-for-bit against `feb5ff6820e2ff0d9483e7e0d62c817d846789fb4ae580c878866d959dabd5c0`. *Note: `localwallet` uses BIP-39 (`m/44'/607'/0'`, Ledger/Trust standard); Tonkeeper/MyTonWallet use TON's separate 24-word mnemonic, though addresses are real mainnet `v4r2` contracts that send/receive seamlessly with Tonkeeper & exchanges.*
+- [ ] **Additional Privacy Coins:** `ZEC` (transparent `t1...` / shielded WASM), `FIRO`.
+- [ ] **Cross-Chain Swap (`BTC ↔ XMR ↔ USDC`)** via `api/swap.js`.
+- [ ] **Deploy to Vercel / Cloudflare Pages** + custom domain (`localwallet.org` / `.site`).
+- [ ] **Optional Desktop Wrapper (Tauri)** for browser-extension isolation.
+- [ ] **Independent External Security Audit** before holding large mainnet balances.

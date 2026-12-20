@@ -1,0 +1,113 @@
+/**
+ * Tiny stateless UTXO family read-only balance proxy (DOGE, BCH, DASH).
+ * - Strict coin, network, and address allowlists prevent SSRF / open-proxy abuse.
+ * - Uses public Blockchair dashboard endpoints (mainnet only; testnet stays offline-safe).
+ * - Zero state, zero keys, zero user logging.
+ */
+const COIN_SLUGS = {
+  doge: "dogecoin",
+  bch: "bitcoin-cash",
+  dash: "dash",
+};
+const ADDR_RE = /^([1-9A-HJ-NP-Za-km-z]{25,40}|(bitcoincash|bchtest):[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{42})$/i;
+
+const HEX_TX_RE = /^[0-9a-fA-F]{100,200000}$/;
+
+export default async function handler(req, res) {
+  const coin = String(req.query?.coin || "").toLowerCase();
+  const net = String(req.query?.net || "mainnet").toLowerCase();
+
+  const slug = COIN_SLUGS[coin];
+  if (!slug) {
+    return res.status(400).json({ error: "Disallowed UTXO coin." });
+  }
+  if (net !== "mainnet" && net !== "testnet") {
+    return res.status(400).json({ error: "Disallowed UTXO network." });
+  }
+
+  // Hex-validated raw transaction broadcast (mainnet only)
+  if (req.method === "POST") {
+    const hex = String(req.body?.hex || "").trim();
+    if (!HEX_TX_RE.test(hex)) {
+      return res.status(400).json({ error: "Invalid raw transaction hex." });
+    }
+    if (net === "testnet") {
+      return res.status(400).json({ error: "Testnet broadcast not configured." });
+    }
+    try {
+      const upstreamRes = await fetch(`https://api.blockchair.com/${slug}/push/transaction`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data: hex }),
+      });
+      const text = await upstreamRes.text();
+      res.setHeader("Content-Type", "application/json");
+      return res.status(upstreamRes.status).send(text);
+    } catch {
+      return res.status(502).json({ error: "Upstream UTXO push failed." });
+    }
+  }
+
+  const address = String(req.query?.address || "").trim();
+  if (!ADDR_RE.test(address)) {
+    return res.status(400).json({ error: "Invalid address format." });
+  }
+  if (net === "testnet") {
+    const mode = String(req.query?.mode || "balance").toLowerCase();
+    if (mode === "history") return res.status(200).json({ history: [], network: "testnet" });
+    if (mode === "utxos") return res.status(200).json({ utxos: [], network: "testnet" });
+    return res.status(200).json({ balance: "0.00000000", network: "testnet" });
+  }
+
+  const mode = String(req.query?.mode || "balance").toLowerCase();
+  try {
+    const upstreamRes = await fetch(
+      `https://api.blockchair.com/${slug}/dashboards/address/${address}?transaction_details=true`,
+      { headers: { Accept: "application/json" } }
+    );
+    if (!upstreamRes.ok) {
+      return res.status(upstreamRes.status).json({ error: "Upstream UTXO API error." });
+    }
+    const json = await upstreamRes.json();
+    const addrData = json?.data?.[address];
+
+    if (mode === "history") {
+      const txs = (addrData?.transactions || []).slice(0, 10).map((txid) => ({
+        id: `${String(txid).slice(0, 12)}…`,
+        status: "Confirmed",
+        fee: "—",
+      }));
+      res.setHeader("Cache-Control", "s-maxage=30, stale-while-revalidate=60");
+      return res.status(200).json({ history: txs, network: net });
+    }
+
+    if (mode === "utxos") {
+      const rawUtxos = (addrData?.utxo || []).slice(0, 5);
+      const utxos = [];
+      for (const u of rawUtxos) {
+        const rawRes = await fetch(`https://api.blockchair.com/${slug}/raw/transaction/${u.transaction_hash}`);
+        if (!rawRes.ok) continue;
+        const rawJson = await rawRes.json();
+        const hex = rawJson?.data?.[u.transaction_hash]?.raw_transaction;
+        if (hex) {
+          utxos.push({
+            txid: u.transaction_hash,
+            vout: u.index,
+            value: u.value,
+            nonWitnessUtxoHex: hex,
+          });
+        }
+      }
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(200).json({ utxos, network: net });
+    }
+
+    const rawSats = addrData?.address?.balance ?? 0;
+    const balance = (Number(rawSats) / 1e8).toFixed(8);
+    res.setHeader("Cache-Control", "s-maxage=30, stale-while-revalidate=60");
+    return res.status(200).json({ balance, network: net });
+  } catch {
+    return res.status(502).json({ error: "Upstream UTXO API unreachable." });
+  }
+}
+

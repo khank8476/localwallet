@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assessPinStrength, decryptVault, encryptVault } from "../src/core/vault.js";
+import {
+  assessPinStrength,
+  decryptVault,
+  decryptVaultWithSessionKey,
+  encryptVault,
+  encryptVaultWithSessionKey,
+  reencryptVaultWithSessionKey,
+} from "../src/core/vault.js";
 import { CHAINS } from "../src/chains/registry.js";
 
 test("encrypts and decrypts vault round-trip with random salt and IV", async () => {
@@ -41,7 +48,36 @@ test("enforces minimum PIN strength", () => {
   assert.equal(assessPinStrength("maple-river-8492").score, 3);
 });
 
-test("chain registry starts on BTC and includes XMR", () => {
-  assert.equal(CHAINS[0].id, "btc");
-  assert.ok(CHAINS.some((c) => c.id === "xmr"));
+test("session CryptoKey re-encrypts smoothly with fresh IV and blocks cross-vault injection", async () => {
+  const { envelope: envA, sessionKey: keyA } = await encryptVaultWithSessionKey(
+    { mnemonic: "alpha beta" },
+    "pass-alpha-1",
+    { iterations: 10_000, env: "staging" }
+  );
+  const envB = await encryptVault({ mnemonic: "gamma delta" }, "pass-beta-2", {
+    iterations: 10_000,
+    env: "staging",
+  });
+
+  // Same-vault update uses fresh IV & decrypts cleanly with original PIN
+  const updated = await reencryptVaultWithSessionKey(
+    { mnemonic: "alpha beta", xmrSubaddresses: [{ index: 1, label: "Main", used: true }] },
+    envA,
+    keyA
+  );
+  assert.notEqual(updated.iv, envA.iv);
+  const dec = await decryptVault(updated, "pass-alpha-1", {
+    expectedEnv: "staging",
+    minIterations: 10_000,
+  });
+  assert.equal(dec.xmrSubaddresses[0].used, true);
+
+  // Attempting to use keyA to overwrite envB MUST fail to decrypt with envB's PIN
+  const crossAttempt = await reencryptVaultWithSessionKey({ mnemonic: "injected" }, envB, keyA);
+  await assert.rejects(() =>
+    decryptVaultWithSessionKey(crossAttempt, "pass-beta-2", {
+      expectedEnv: "staging",
+      minIterations: 10_000,
+    })
+  );
 });

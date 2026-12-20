@@ -1,18 +1,31 @@
 # localwallet
 
-A simple, open-source, local-first crypto wallet you run on your own computer.
+A simple, open-source, local-first multi-chain crypto wallet you run on your own computer.
 
-Your recovery phrase and private keys are encrypted in your browser with your PIN and never sent to any server.
+Your recovery phrase and private keys are encrypted in your browser with your PIN (`AES-GCM-256` + `PBKDF2-SHA256`, `600,000` rounds, AAD downgrade protection) and never leave your device.
 
-## Supported Coins
+## Supported Blockchains (17 Chains)
 
-| Coin | Status |
-| :--- | :--- |
-| **Bitcoin (BTC)** | Create/restore, receive, offline QR, balance, fees, history, send |
-| **Litecoin (LTC)** | Create/restore, receive, offline QR, balance, fees, history, send |
-| **Monero (XMR)** | Create/restore, addresses & subaddresses, offline QR, Feather-compatible key export, address & fee checks (browser sending coming later) |
+| Family | Chains | Tokens | Status |
+| :--- | :--- | :--- | :--- |
+| **UTXO (SegWit)** | **Bitcoin (BTC)**, **Litecoin (LTC)** | — | Receive, QR, balance, fees, history, live send |
+| **UTXO (Legacy / CashAddr)** | **Dogecoin (DOGE)**, **Dash (DASH)**, **Bitcoin Cash (BCH)** | — | Receive, QR, balance, history, live send |
+| **EVM (EIP-1559)** | **Ethereum (ETH)**, **Base**, **Arbitrum**, **Optimism**, **Polygon (POL)**, **Gnosis (xDAI)** | **ERC-20** (`USDC`, `USDT`, `DAI`) | Receive, QR, balance, fees, history, live send |
+| **Non-EVM** | **Solana (SOL)**, **Tron (TRX)**, **Stellar (XLM)**, **Nano (XNO)** | **SPL** (`USDC`, `USDT`), **TRC-20** (`USDT`, `USDC`) | Receive, QR, balance, history, live send |
+| **TON** | **The Open Network (TON)** (`wallet v4r2`, canonical `StateInit`) | **Jetton** (`USDT`) | Receive, QR, balance, seqno, history, auto-deploy live send |
+| **Privacy** | **Monero (XMR)** | — | Real addresses & encrypted subaddresses (`#0` hidden), offline QR, Feather-compatible spend/view key export (browser RingCT WASM planned) |
 
-See [ROADMAP.md](./ROADMAP.md) for what is done and what is planned next.
+**Totals:** **16 / 17** live send & receive · **16 / 17** live balance & history · **17 / 17** real address derivation, checksum validation & offline SVG QR.
+
+See [ROADMAP.md](./ROADMAP.md) for the full per-chain table and next milestones.
+
+## Key Features
+
+- **Single BIP-39 Vault:** One recovery phrase across all chains, encrypted locally with per-vault random salt & IV.
+- **Session Key & Auto-Lock:** Non-extractable in-memory `CryptoKey`, 5-minute auto-lock, unlock backoff throttle, and 30-second auto-hide + PIN re-auth for **Reveal Keys**.
+- **Built-in Tools:** Encrypted **Backup Export / Import**, **Encrypted Address Book**, custom RPC **Nodes** modal, and searchable **All (17)** network picker.
+- **Strict Security:** Zero trackers, zero inline scripts/styles, strict CSP (`vercel.json` & Cloudflare `_headers`), and `.npmrc` supply-chain hardening (`ignore-scripts=true`, `save-exact=true`).
+- **Tiny Stateless Proxies:** Read-only balance/history and signed-tx broadcast endpoints under `api/` (zero keys, zero user logging).
 
 ## Quick Start
 
@@ -28,16 +41,16 @@ Open `http://localhost:3000` for **staging/testnet**, or `http://localhost:3000/
 ## Useful Commands
 
 ```bash
-npm test       # Run all unit and security tests
-npm run build  # Build the static app into dist/
+npm test       # Run all 92 unit & security tests
+npm run build  # Bundle the static app into dist/app.js
 ```
 
 ## Good to Know
 
 - **Back up your recovery phrase** and keep an encrypted backup file from the **Backup** tab.
+- **TON mnemonic note:** `localwallet` uses standard **BIP-39** (`m/44'/607'/0'`, Ledger/Trust standard) with canonical `wallet v4r2` contracts (`SHA-256` verified against `feb5ff68…dabd5c0`). Addresses send and receive seamlessly with Tonkeeper, MyTonWallet, and exchanges, though Tonkeeper uses TON's separate 24-word mnemonic format.
 - **Turn off browser extensions** on wallet pages when possible.
 - **No warranty:** Use small test amounts while reviewing the code for yourself.
-- **Supply-chain safety:** `.npmrc` sets `ignore-scripts=true` and `save-exact=true`.
 
 ## Support
 

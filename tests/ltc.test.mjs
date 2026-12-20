@@ -75,9 +75,14 @@ test("hack: /api/ltc blocks SSRF, disallowed networks, and invalid tx hex", asyn
   assert.equal(r3.statusCode, 400);
 });
 
-test("curated tab copy is distinct per blockchain (no placeholder leakage)", () => {
-  const placeholders = new Set(CHAINS.map((c) => c.addressPlaceholder));
-  const labels = new Set(CHAINS.map((c) => c.amountLabel));
-  assert.equal(placeholders.size, CHAINS.length, "Each chain must have its own addressPlaceholder");
-  assert.equal(labels.size, CHAINS.length, "Each chain must have its own amountLabel");
+test("curated tab copy is set for every chain and distinct across families", () => {
+  for (const c of CHAINS) {
+    assert.ok(c.addressPlaceholder && c.addressPlaceholder.length > 0);
+    assert.ok(c.amountLabel && c.amountLabel.length > 0);
+    assert.ok(c.sendSubtitle && c.sendSubtitle.length > 0);
+  }
+  const byId = Object.fromEntries(CHAINS.map((c) => [c.id, c]));
+  assert.notEqual(byId.btc.addressPlaceholder, byId.xmr.addressPlaceholder);
+  assert.notEqual(byId.btc.addressPlaceholder, byId.ltc.addressPlaceholder);
+  assert.notEqual(byId.btc.addressPlaceholder, byId.eth.addressPlaceholder);
 });

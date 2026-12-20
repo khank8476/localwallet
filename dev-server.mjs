@@ -9,7 +9,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import btcHandler from "./api/btc.js";
+import ethHandler from "./api/eth.js";
 import ltcHandler from "./api/ltc.js";
+import nonEvmHandler from "./api/non-evm.js";
+import tonHandler from "./api/ton.js";
+import utxoHandler from "./api/utxo.js";
 import xmrHandler from "./api/xmr.js";
 import swapHandler from "./api/swap.js";
 
@@ -18,7 +22,11 @@ const PORT = Number(process.env.PORT || 3000);
 
 const API_ROUTES = {
   "/api/btc": btcHandler,
+  "/api/eth": ethHandler,
   "/api/ltc": ltcHandler,
+  "/api/non-evm": nonEvmHandler,
+  "/api/ton": tonHandler,
+  "/api/utxo": utxoHandler,
   "/api/xmr": xmrHandler,
   "/api/swap": swapHandler,
 };

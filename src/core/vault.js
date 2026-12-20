@@ -70,9 +70,49 @@ async function deriveAesKey(pin, saltBytes, iterations) {
     },
     keyMaterial,
     { name: "AES-GCM", length: 256 },
-    false,
+    false, // non-extractable: JS cannot read raw key bytes
     ["encrypt", "decrypt"]
   );
+}
+
+/**
+ * Re-encrypts an updated vault payload using an in-memory non-extractable CryptoKey
+ * bound to the existing envelope's `{ v, kdf, env, iterations, salt }` AAD.
+ * Generates a fresh 12-byte random IV on every write so no PIN prompt is needed
+ * while unlocked, and no plaintext PIN is ever retained in memory.
+ */
+export async function reencryptVaultWithSessionKey(payload, existingEnvelope, sessionKey) {
+  if (!sessionKey) {
+    throw new Error("Vault is locked. Please unlock again.");
+  }
+  const crypto = getCrypto();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aad = buildAad(
+    existingEnvelope.v,
+    existingEnvelope.kdf,
+    existingEnvelope.env,
+    existingEnvelope.iterations,
+    existingEnvelope.salt
+  );
+
+  const plaintext = encoder.encode(JSON.stringify(payload));
+  const ciphertextBuf = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: aad },
+    sessionKey,
+    plaintext
+  );
+  plaintext.fill(0);
+
+  return {
+    v: existingEnvelope.v,
+    kdf: existingEnvelope.kdf,
+    env: existingEnvelope.env,
+    iterations: existingEnvelope.iterations,
+    salt: existingEnvelope.salt,
+    iv: bytesToBase64(iv),
+    ciphertext: bytesToBase64(new Uint8Array(ciphertextBuf)),
+    createdAt: existingEnvelope.createdAt,
+  };
 }
 
 /**
@@ -189,7 +229,7 @@ export function parseImportedVaultJson(rawText, options = {}) {
  * @param {string} pin
  * @param {{ iterations?: number, env?: "staging" | "production" }} [options]
  */
-export async function encryptVault(payload, pin, options = {}) {
+export async function encryptVaultWithSessionKey(payload, pin, options = {}) {
   if (typeof pin !== "string" || pin.length < MIN_PIN_LENGTH) {
     throw new Error(`PIN/passphrase must be at least ${MIN_PIN_LENGTH} characters.`);
   }
@@ -215,29 +255,36 @@ export async function encryptVault(payload, pin, options = {}) {
     key,
     plaintext
   );
-
-  // Best-effort wipe of plaintext bytes
   plaintext.fill(0);
 
   return {
-    v: VAULT_VERSION,
-    kdf,
-    env,
-    iterations,
-    salt: saltB64,
-    iv: ivB64,
-    ciphertext: bytesToBase64(new Uint8Array(ciphertextBuf)),
-    createdAt: new Date().toISOString(),
+    sessionKey: key,
+    envelope: {
+      v: VAULT_VERSION,
+      kdf,
+      env,
+      iterations,
+      salt: saltB64,
+      iv: ivB64,
+      ciphertext: bytesToBase64(new Uint8Array(ciphertextBuf)),
+      createdAt: new Date().toISOString(),
+    },
   };
 }
 
+export async function encryptVault(payload, pin, options = {}) {
+  const { envelope } = await encryptVaultWithSessionKey(payload, pin, options);
+  return envelope;
+}
+
 /**
- * Decrypts and verifies authenticity (including AAD & env integrity) of a vault envelope.
+ * Decrypts a vault envelope and optionally returns the non-extractable session CryptoKey
+ * so metadata updates (subaddresses, contacts) save instantly without storing the PIN.
  * @param {object} envelope
  * @param {string} pin
  * @param {{ expectedEnv?: string, minIterations?: number }} [options]
  */
-export async function decryptVault(envelope, pin, options = {}) {
+export async function decryptVaultWithSessionKey(envelope, pin, options = {}) {
   validateVaultEnvelope(envelope, {
     expectedEnv: options.expectedEnv,
     minIterations: options.minIterations ?? MIN_PROD_ITERATIONS,
@@ -258,10 +305,15 @@ export async function decryptVault(envelope, pin, options = {}) {
     );
     const json = decoder.decode(plaintextBuf);
     new Uint8Array(plaintextBuf).fill(0);
-    return JSON.parse(json);
+    return { payload: JSON.parse(json), sessionKey: key };
   } catch {
     throw new Error("Incorrect PIN/passphrase or tampered vault.");
   }
+}
+
+export async function decryptVault(envelope, pin, options = {}) {
+  const { payload } = await decryptVaultWithSessionKey(envelope, pin, options);
+  return payload;
 }
 
 /**

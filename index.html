@@ -23,6 +23,7 @@
         </div>
         <div class="btn-row">
           <span id="env-badge" class="pill env-badge hidden">STAGING</span>
+          <button id="nodes-btn" class="btn-secondary hidden" type="button">Nodes</button>
           <button id="lock-btn" class="btn-secondary hidden" type="button">Lock</button>
         </div>
       </header>
@@ -69,21 +70,38 @@
       <section id="view-unlock" class="card hero hidden">
         <h2>Welcome back.</h2>
         <p>Enter your PIN to unlock your local vault.</p>
-        <div class="form-box-sm">
+        <form id="unlock-form" class="form-box-sm">
           <label for="unlock-pin">PIN or Passphrase</label>
-          <input id="unlock-pin" type="password" autocomplete="current-password" />
+          <input id="unlock-pin" type="password" autocomplete="current-password" enterkeyhint="go" />
           <div class="btn-row">
-            <button id="unlock-btn" class="btn-primary" type="button">Unlock</button>
+            <button id="unlock-btn" class="btn-primary" type="submit">Unlock</button>
             <button id="wipe-btn" class="btn-danger" type="button">Erase</button>
           </div>
           <div id="unlock-error" class="error-box"></div>
-        </div>
+        </form>
       </section>
 
       <!-- Main Wallet Workspace -->
       <main id="view-wallet" class="hidden">
-        <!-- Horizontally scrollable network selector (scales cleanly to many chains) -->
-        <div class="chain-tabs" id="chain-tabs" role="tablist" aria-label="Networks"></div>
+        <!-- Horizontally scrollable network selector + searchable All Networks picker -->
+        <div class="network-bar">
+          <div class="chain-tabs" id="chain-tabs" role="tablist" aria-label="Networks"></div>
+          <button id="open-picker-btn" class="btn-secondary picker-trigger" type="button" aria-haspopup="dialog" aria-controls="network-picker-modal">
+            All (16)
+          </button>
+        </div>
+
+        <!-- Searchable Network Picker Modal -->
+        <div id="network-picker-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="picker-title">
+          <div class="modal-card">
+            <div class="card-head">
+              <h3 id="picker-title">Choose Network</h3>
+              <button id="close-picker-btn" class="btn-secondary" type="button">Close</button>
+            </div>
+            <input id="picker-search" type="search" autocomplete="off" placeholder="Search Bitcoin, Monero, Solana, Base…" />
+            <div id="picker-grid" class="picker-grid"></div>
+          </div>
+        </div>
 
         <!-- Clean section tabs -->
         <div class="section-tabs" id="section-tabs" role="tablist" aria-label="Wallet sections">
@@ -95,35 +113,78 @@
 
         <!-- Panel 1: Overview & Receive -->
         <section id="panel-overview" class="card" role="tabpanel">
-          <div class="card-head">
-            <h2 id="chain-title">Bitcoin</h2>
-            <span id="chain-badge" class="pill">Network</span>
-          </div>
-          <div id="chain-balance" class="balance-num">0.00000000 BTC</div>
-          <div id="chain-sub" class="muted">—</div>
+          <div class="overview-grid">
+            <div class="overview-main">
+              <div class="card-head">
+                <h2 id="chain-title">Bitcoin</h2>
+                <span id="chain-badge" class="pill">Network</span>
+              </div>
+              <div id="chain-balance" class="balance-num">0.00000000 BTC</div>
+              <div id="chain-sub" class="muted">—</div>
 
-          <label class="label-spaced">Receiving Address</label>
-          <div id="chain-address" class="address-box">—</div>
-          <div class="qr-frame">
-            <img id="chain-qr" class="qr-img hidden" alt="Receiving address QR code" width="160" height="160" />
-          </div>
-          <div class="btn-row btn-row-start">
-            <button id="copy-addr-btn" class="btn-secondary" type="button">Copy Address</button>
-            <button id="new-subaddr-btn" class="btn-secondary hidden" type="button">New Subaddress</button>
-            <button id="refresh-btn" class="btn-secondary" type="button">Refresh</button>
-          </div>
+              <div class="overview-meta">
+                <div class="meta-row">
+                  <span>Standard</span>
+                  <strong id="chain-standard">—</strong>
+                </div>
+                <div class="meta-row meta-fees">
+                  <span>Fees</span>
+                  <div class="fee-grid">
+                    <div class="fee-chip">
+                      <span class="fee-label">Low</span>
+                      <strong id="fee-low">—</strong>
+                    </div>
+                    <div class="fee-chip">
+                      <span class="fee-label">Standard</span>
+                      <strong id="fee-normal">—</strong>
+                    </div>
+                    <div class="fee-chip">
+                      <span class="fee-label">Fast</span>
+                      <strong id="fee-fast">—</strong>
+                    </div>
+                  </div>
+                </div>
+                <div class="meta-row">
+                  <span>Source</span>
+                  <span id="chain-source" class="muted">—</span>
+                </div>
+              </div>
 
-          <div class="meta-row">
-            <span>Standard</span>
-            <strong id="chain-standard">—</strong>
-          </div>
-          <div class="meta-row">
-            <span>Fees (Low / Std / Fast)</span>
-            <strong id="chain-fees">—</strong>
-          </div>
-          <div class="meta-row">
-            <span>Source</span>
-            <span id="chain-source" class="muted">—</span>
+              <!-- EVM-only official token balances (hidden on non-EVM chains) -->
+              <div id="token-section" class="token-section hidden">
+                <label class="label-spaced">Tokens on this network</label>
+                <div id="token-list"></div>
+              </div>
+
+              <!-- XMR-only Feather-style encrypted subaddress manager -->
+              <div id="xmr-subaddr-section" class="token-section hidden">
+                <div class="card-head">
+                  <label>Subaddresses (encrypted)</label>
+                  <button id="xmr-toggle-primary-btn" class="btn-secondary btn-sm" type="button">
+                    Show Primary (#0)
+                  </button>
+                </div>
+                <div class="book-save-row">
+                  <input id="xmr-subaddr-label" type="text" maxlength="36" autocomplete="off" placeholder="Optional label (e.g. Exchange, Friend)" />
+                  <button id="xmr-add-subaddr-btn" class="btn-secondary" type="button">+ New</button>
+                </div>
+                <div id="xmr-subaddr-list"></div>
+                <div id="xmr-subaddr-msg" class="muted book-msg"></div>
+              </div>
+            </div>
+
+            <div class="overview-receive">
+              <label>Receiving Address</label>
+              <div id="chain-address" class="address-box">—</div>
+              <div class="qr-frame">
+                <img id="chain-qr" class="qr-img hidden" alt="Receiving address QR code" width="160" height="160" />
+              </div>
+              <div class="btn-row btn-row-start">
+                <button id="copy-addr-btn" class="btn-secondary" type="button">Copy Address</button>
+                <button id="new-subaddr-btn" class="btn-secondary hidden" type="button">New Subaddress</button>
+                <button id="refresh-btn" class="btn-secondary" type="button">Refresh</button>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -134,8 +195,24 @@
             Validates destination address &amp; dust limit before signing locally.
           </p>
 
+          <div id="send-asset-wrap" class="hidden">
+            <label for="send-asset">Asset</label>
+            <select id="send-asset"></select>
+          </div>
+
+          <div id="saved-addr-wrap" class="hidden">
+            <label for="saved-addr-select">Saved Addresses</label>
+            <select id="saved-addr-select"></select>
+          </div>
+
           <label for="send-to">Recipient Address</label>
           <input id="send-to" type="text" autocomplete="off" placeholder="bc1q..." />
+
+          <div class="book-save-row">
+            <input id="book-label-input" type="text" maxlength="40" autocomplete="off" placeholder="Optional label to save (encrypted)" />
+            <button id="book-save-btn" class="btn-secondary" type="button">Save Contact</button>
+          </div>
+          <div id="book-msg" class="muted book-msg"></div>
 
           <label id="send-amount-label" for="send-amount">Amount (sats)</label>
           <input id="send-amount" type="number" step="any" min="0" placeholder="e.g. 50000" />
@@ -178,7 +255,7 @@
           <div id="reveal-pin-box" class="form-box-reveal hidden">
             <label for="reveal-pin">Re-enter PIN to Reveal Seed</label>
             <div class="btn-row btn-row-start">
-              <input id="reveal-pin" type="password" autocomplete="current-password" placeholder="Vault PIN" />
+              <input id="reveal-pin" type="password" autocomplete="current-password" enterkeyhint="go" placeholder="Vault PIN" />
               <button id="confirm-reveal-btn" class="btn-primary" type="button">Confirm</button>
             </div>
             <div id="reveal-error" class="error-box"></div>
@@ -187,6 +264,27 @@
           <div id="seed-box" class="address-box hidden"></div>
         </section>
       </main>
+
+      <!-- Custom RPC / Node Settings Modal -->
+      <div id="nodes-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="nodes-title">
+        <div class="modal-card">
+          <div class="card-head">
+            <h3 id="nodes-title">Custom Node / RPC</h3>
+            <button id="close-nodes-btn" class="btn-secondary" type="button">Close</button>
+          </div>
+          <p class="muted sub-lead">
+            Optional override for the active network. Accepts HTTPS or local loopback
+            (<code>127.0.0.1</code>, e.g. <code>xmr-fastsync-proxy</code>).
+          </p>
+          <label id="nodes-chain-label" for="nodes-url-input">Network RPC URL</label>
+          <input id="nodes-url-input" type="url" autocomplete="off" placeholder="Leave blank to use default proxy" />
+          <div class="btn-row btn-row-start">
+            <button id="nodes-save-btn" class="btn-primary" type="button">Save Node</button>
+            <button id="nodes-reset-btn" class="btn-secondary" type="button">Use Default</button>
+          </div>
+          <div id="nodes-msg" class="error-box"></div>
+        </div>
+      </div>
 
       <footer>Open-source · Zero trackers · Non-custodial by design.</footer>
     </div>

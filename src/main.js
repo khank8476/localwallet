@@ -1,11 +1,39 @@
 import { validateBtcAddress, validateBtcSendAmount } from "./chains/btc/adapter.js";
 import { buildAndSignBtcTx } from "./chains/btc/tx.js";
+import { validateEthAddress } from "./chains/eth/keys.js";
+import { parseEthToWei } from "./chains/eth/tx.js";
+import { parseTokenUnits } from "./chains/evm/erc20.js";
 import { validateLtcAddress } from "./chains/ltc/adapter.js";
+import { validateNonEvmAddress } from "./chains/non-evm/networks.js";
+import { validateP2pkhAddress } from "./chains/utxo/networks.js";
+import { buildAndSignBchTx } from "./chains/utxo/bch-tx.js";
+import { buildAndSignSplTransfer } from "./chains/non-evm/sol-spl.js";
+import { parseSolToLamports, parseTrxToSun, parseXlmToStroops, parseXnoToRaw } from "./chains/non-evm/tx.js";
+import { encodeTrc20TransferParam, signTronTransaction } from "./chains/non-evm/trx-tx.js";
+import { buildAndSignXlmPayment } from "./chains/non-evm/xlm-tx.js";
+import { buildAndSignNanoStateBlock } from "./chains/non-evm/xno-tx.js";
+import { validateTonAddress } from "./chains/ton/ton.js";
 import { validateXmrAddress } from "./chains/xmr/adapter.js";
 import { getXmrConfig } from "./chains/xmr/config.js";
 import { bip39SeedToXmrSeed32, deriveMoneroKeysFromSeed } from "./chains/xmr/keys.js";
+import {
+  createNextSubaddress,
+  getNextUnusedIndex,
+  getSubaddressMeta,
+  toggleSubaddressUsed,
+} from "./chains/xmr/subaddresses.js";
 import { CHAINS, getChainById } from "./chains/registry.js";
+import {
+  addAddressBookEntry,
+  getEntriesForChain,
+} from "./core/addressbook.js";
 import { renderQrDataUrl } from "./core/qr.js";
+import {
+  getEffectiveRpcLabel,
+  loadRpcOverrides,
+  saveRpcOverrides,
+  validateRpcUrl,
+} from "./core/rpc-settings.js";
 import { generateMnemonic, mnemonicToSeed, normalizeMnemonic, validateMnemonic } from "./core/seed.js";
 import {
   clearEnvelope,
@@ -26,13 +54,16 @@ import {
 import {
   assessPinStrength,
   decryptVault,
-  encryptVault,
+  decryptVaultWithSessionKey,
+  encryptVaultWithSessionKey,
   parseImportedVaultJson,
+  reencryptVaultWithSessionKey,
 } from "./core/vault.js";
 
 const $ = (id) => document.getElementById(id);
 let seedHideTimer = null;
-let xmrSubaddrIndex = 0;
+let xmrSubaddrIndex = 1; // Privacy default: subaddress #1 (never primary #0)
+let xmrShowPrimary = false;
 
 function hideSeedBox() {
   if (seedHideTimer) {
@@ -53,6 +84,7 @@ function showView(viewId) {
     $(id).classList.toggle("hidden", id !== viewId);
   });
   $("lock-btn").classList.toggle("hidden", viewId !== "view-wallet");
+  $("nodes-btn").classList.toggle("hidden", viewId !== "view-wallet");
 }
 
 function renderChainTabs() {
@@ -160,6 +192,54 @@ function attachDragAndWheelScroll(container) {
   );
 }
 
+function renderPickerGrid(filterText = "") {
+  const grid = $("picker-grid");
+  grid.textContent = "";
+  const q = filterText.trim().toLowerCase();
+  const matches = CHAINS.filter(
+    (c) => !q || c.name.toLowerCase().includes(q) || c.symbol.toLowerCase().includes(q) || c.id.includes(q)
+  );
+  for (const chain of matches) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `picker-item${chain.id === state.activeChainId ? " active" : ""}`;
+    item.textContent = `${chain.name} (${chain.symbol})`;
+    item.addEventListener("click", async () => {
+      state.activeChainId = chain.id;
+      $("network-picker-modal").classList.add("hidden");
+      renderChainTabs();
+      await renderActiveChain();
+      resetAutoLock(handleAutoLock);
+    });
+    grid.appendChild(item);
+  }
+}
+
+function setupNetworkPicker() {
+  $("open-picker-btn").textContent = `All (${CHAINS.length})`;
+  const openModal = () => {
+    $("picker-search").value = "";
+    renderPickerGrid("");
+    $("network-picker-modal").classList.remove("hidden");
+    $("picker-search").focus();
+  };
+  const closeModal = () => {
+    $("network-picker-modal").classList.add("hidden");
+  };
+
+  $("open-picker-btn").addEventListener("click", openModal);
+  $("close-picker-btn").addEventListener("click", closeModal);
+  $("network-picker-modal").addEventListener("click", (e) => {
+    if (e.target === $("network-picker-modal")) closeModal();
+  });
+  $("picker-search").addEventListener("input", (e) => renderPickerGrid(e.target.value));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("network-picker-modal").classList.contains("hidden")) {
+      closeModal();
+    }
+  });
+}
+
 function setupSectionTabs() {
   const tabs = [...document.querySelectorAll(".section-tab")];
   const panels = tabs.map((t) => $(t.dataset.panel));
@@ -211,18 +291,146 @@ function renderHistory(items, chainName) {
   }
 }
 
+async function persistUpdatedVault(updatedPayload, msgEl, successText) {
+  const newEnv = await reencryptVaultWithSessionKey(
+    updatedPayload,
+    state.encryptedEnvelope,
+    state.sessionKey
+  );
+  saveEnvelope(newEnv);
+  setUnlockedVault(updatedPayload, handleAutoLock, state.sessionKey);
+  if (msgEl) msgEl.textContent = successText;
+  return true;
+}
+
+async function renderXmrSubaddresses(chain) {
+  const listEl = $("xmr-subaddr-list");
+  listEl.textContent = "";
+  const meta = getSubaddressMeta(state.unlockedVault);
+  const rowsToShow = xmrShowPrimary
+    ? [{ index: 0, label: "Primary (hidden by default)", used: false }, ...meta]
+    : meta;
+
+  $("xmr-toggle-primary-btn").textContent = xmrShowPrimary
+    ? "Hide Primary (#0)"
+    : "Show Primary (#0)";
+
+  for (const item of rowsToShow) {
+    const addr = await chain.deriveSubaddress(state.unlockedVault.mnemonic, 0, item.index);
+    const row = document.createElement("div");
+    row.className = `subaddr-row${item.index === xmrSubaddrIndex ? " active" : ""}`;
+
+    const info = document.createElement("div");
+    info.className = "subaddr-meta";
+    const title = document.createElement("div");
+    title.textContent = `#${item.index} · ${item.label}`;
+    const addrEl = document.createElement("div");
+    addrEl.className = "subaddr-addr";
+    addrEl.textContent = `${addr.slice(0, 10)}…${addr.slice(-8)}`;
+    info.append(title, addrEl);
+
+    const actions = document.createElement("div");
+    actions.className = "subaddr-actions";
+
+    if (item.index >= 1) {
+      const markBtn = document.createElement("button");
+      markBtn.type = "button";
+      markBtn.className = `pill btn-sm ${item.used ? "status-pill-used" : "status-pill-unused"}`;
+      markBtn.textContent = item.used ? "Used" : "Unused";
+      markBtn.addEventListener("click", async () => {
+        try {
+          const updated = toggleSubaddressUsed(state.unlockedVault, item.index);
+          const ok = await persistUpdatedVault(
+            updated,
+            $("xmr-subaddr-msg"),
+            `Marked subaddress #${item.index} as ${item.used ? "Unused" : "Used"} (encrypted).`
+          );
+          if (ok) await renderXmrSubaddresses(chain);
+        } catch (err) {
+          $("xmr-subaddr-msg").textContent = err.message;
+        }
+      });
+      actions.appendChild(markBtn);
+    }
+
+    const useBtn = document.createElement("button");
+    useBtn.type = "button";
+    useBtn.className = "btn-secondary btn-sm";
+    useBtn.textContent = item.index === xmrSubaddrIndex ? "Active" : "Use";
+    useBtn.addEventListener("click", async () => {
+      xmrSubaddrIndex = item.index;
+      await renderActiveChain();
+      resetAutoLock(handleAutoLock);
+    });
+    actions.appendChild(useBtn);
+
+    row.append(info, actions);
+    listEl.appendChild(row);
+  }
+}
+
+function renderSavedAddresses(chain) {
+  const wrap = $("saved-addr-wrap");
+  const sel = $("saved-addr-select");
+  sel.textContent = "";
+  const entries = getEntriesForChain(state.unlockedVault, chain.id);
+  if (!entries.length) {
+    wrap.classList.add("hidden");
+    return;
+  }
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = `Choose saved ${chain.name} contact…`;
+  sel.appendChild(placeholder);
+  for (const e of entries) {
+    const opt = document.createElement("option");
+    opt.value = e.address;
+    opt.textContent = `${e.label} (${e.address.slice(0, 8)}…${e.address.slice(-6)})`;
+    sel.appendChild(opt);
+  }
+  wrap.classList.remove("hidden");
+}
+
 function curateTabsForChain(chain) {
   // Send tab — strictly tailored copy & placeholders per blockchain
   $("send-title").textContent = `Send ${chain.name}`;
   $("send-subtitle").textContent = chain.sendSubtitle || "";
   $("send-to").placeholder = chain.addressPlaceholder || "";
   $("send-to").value = "";
+  $("book-label-input").value = "";
+  $("book-msg").textContent = "";
   $("send-amount-label").textContent = chain.amountLabel || "Amount";
   $("send-amount").placeholder = chain.amountPlaceholder || "";
   $("send-amount").value = "";
   $("send-result").classList.add("hidden");
   $("send-result").textContent = "";
-  $("send-broadcast-btn").classList.toggle("hidden", chain.id === "xmr");
+  renderSavedAddresses(chain);
+  const canSendLive = chain.id !== "xmr";
+  $("send-broadcast-btn").classList.toggle("hidden", !canSendLive);
+
+  // Asset selector (native vs official ERC-20 / SPL / TRC-20 tokens on this chain)
+  const assetWrap = $("send-asset-wrap");
+  const assetSel = $("send-asset");
+  assetSel.textContent = "";
+  const tokens = chain.getTokens ? chain.getTokens() : [];
+  if (tokens.length > 0) {
+    const nativeOpt = document.createElement("option");
+    nativeOpt.value = "native";
+    nativeOpt.textContent = `${chain.symbol} (Native)`;
+    assetSel.appendChild(nativeOpt);
+    for (const tok of tokens) {
+      const opt = document.createElement("option");
+      opt.value = tok.symbol;
+      const std = tok.standard || "ERC-20";
+      opt.textContent = `${tok.symbol} — ${tok.name} (${std})`;
+      assetSel.appendChild(opt);
+    }
+    assetWrap.classList.remove("hidden");
+  } else {
+    assetWrap.classList.add("hidden");
+    $("token-section").classList.add("hidden");
+    $("token-list").textContent = "";
+  }
 
   // Backup tab — curated title per chain & hide any previously revealed keys
   $("backup-title").textContent = `${chain.name} Backup & Recovery`;
@@ -243,12 +451,20 @@ async function renderActiveChain() {
   $("chain-standard").textContent = chain.standard;
   $("chain-balance").textContent = `Loading ${chain.symbol}…`;
   $("chain-sub").textContent = "Checking stateless proxy…";
-  $("chain-fees").textContent = "—";
-  $("chain-source").textContent = chain.proxyBase;
+  $("fee-low").textContent = "—";
+  $("fee-normal").textContent = "—";
+  $("fee-fast").textContent = "—";
+  const rpcOverrides = loadRpcOverrides(envConfig.env);
+  $("chain-source").textContent = getEffectiveRpcLabel(chain, rpcOverrides);
   $("new-subaddr-btn").classList.toggle("hidden", chain.id !== "xmr");
+  $("xmr-subaddr-section").classList.toggle("hidden", chain.id !== "xmr");
+
+  if (chain.id === "xmr" && !xmrShowPrimary && xmrSubaddrIndex === 0) {
+    xmrSubaddrIndex = getNextUnusedIndex(state.unlockedVault);
+  }
 
   const address =
-    chain.id === "xmr" && xmrSubaddrIndex > 0
+    chain.id === "xmr"
       ? await chain.deriveSubaddress(state.unlockedVault.mnemonic, 0, xmrSubaddrIndex)
       : await chain.derivePreviewAddress(state.unlockedVault.mnemonic);
   $("chain-address").textContent = address;
@@ -271,9 +487,37 @@ async function renderActiveChain() {
 
   $("chain-balance").textContent = `${bal.balance} ${bal.unit}`;
   $("chain-sub").textContent = bal.confirmed;
-  $("chain-fees").textContent = `${fees.low} / ${fees.normal} / ${fees.priority}`;
-  $("chain-source").textContent = `${bal.source} · ${fees.source}`;
+  $("fee-low").textContent = fees.low;
+  $("fee-normal").textContent = fees.normal;
+  $("fee-fast").textContent = fees.priority;
+  $("chain-source").textContent = `${bal.source} · ${getEffectiveRpcLabel(chain, rpcOverrides)}`;
   renderHistory(history, chain.name);
+
+  if (chain.id === "xmr") {
+    await renderXmrSubaddresses(chain);
+  }
+
+  if (chain.fetchTokenBalances) {
+    const tokenBalances = await chain.fetchTokenBalances(address);
+    const list = $("token-list");
+    list.textContent = "";
+    if (tokenBalances.length > 0) {
+      for (const tok of tokenBalances) {
+        const row = document.createElement("div");
+        row.className = "token-row";
+        const left = document.createElement("span");
+        left.textContent = `${tok.symbol} · ${tok.name}`;
+        const right = document.createElement("span");
+        right.className = "token-bal";
+        right.textContent = `${tok.formatted} ${tok.symbol}`;
+        row.append(left, right);
+        list.appendChild(row);
+      }
+      $("token-section").classList.remove("hidden");
+    } else {
+      $("token-section").classList.add("hidden");
+    }
+  }
 }
 
 function handleAutoLock() {
@@ -313,10 +557,12 @@ function bindEvents() {
     $("create-vault-btn").textContent = "Encrypting (600k PBKDF2)…";
     try {
       const payload = { mnemonic, createdAt: new Date().toISOString() };
-      const envelope = await encryptVault(payload, pin, { env: envConfig.env });
+      const { envelope, sessionKey } = await encryptVaultWithSessionKey(payload, pin, {
+        env: envConfig.env,
+      });
       saveEnvelope(envelope);
       saveThrottle(envConfig.throttleStorageKey, resetAttempts());
-      setUnlockedVault(payload, handleAutoLock);
+      setUnlockedVault(payload, handleAutoLock, sessionKey);
       $("setup-pin").value = "";
       $("setup-mnemonic").value = "";
       renderChainTabs();
@@ -330,7 +576,8 @@ function bindEvents() {
     }
   });
 
-  $("unlock-btn").addEventListener("click", async () => {
+  $("unlock-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
     const errEl = $("unlock-error");
     errEl.textContent = "";
 
@@ -350,12 +597,16 @@ function bindEvents() {
     $("unlock-btn").disabled = true;
     $("unlock-btn").textContent = "Decrypting…";
     try {
-      const payload = await decryptVault(state.encryptedEnvelope, pin, {
-        expectedEnv: envConfig.env,
-        minIterations: envConfig.minImportIterations,
-      });
+      const { payload, sessionKey } = await decryptVaultWithSessionKey(
+        state.encryptedEnvelope,
+        pin,
+        {
+          expectedEnv: envConfig.env,
+          minIterations: envConfig.minImportIterations,
+        }
+      );
       saveThrottle(envConfig.throttleStorageKey, resetAttempts());
-      setUnlockedVault(payload, handleAutoLock);
+      setUnlockedVault(payload, handleAutoLock, sessionKey);
       $("unlock-pin").value = "";
       renderChainTabs();
       showView("view-wallet");
@@ -432,7 +683,50 @@ function bindEvents() {
   $("new-subaddr-btn").addEventListener("click", async () => {
     const chain = getChainById(state.activeChainId);
     if (chain.id !== "xmr") return;
-    xmrSubaddrIndex += 1;
+    try {
+      const { index, payload } = createNextSubaddress(state.unlockedVault, "");
+      const ok = await persistUpdatedVault(
+        payload,
+        $("xmr-subaddr-msg"),
+        `Created encrypted subaddress #${index}.`
+      );
+      if (ok) {
+        xmrSubaddrIndex = index;
+        await renderActiveChain();
+      }
+    } catch (err) {
+      $("xmr-subaddr-msg").textContent = err.message;
+    }
+    resetAutoLock(handleAutoLock);
+  });
+
+  $("xmr-add-subaddr-btn").addEventListener("click", async () => {
+    const chain = getChainById(state.activeChainId);
+    if (chain.id !== "xmr") return;
+    try {
+      const label = $("xmr-subaddr-label").value;
+      const { index, payload } = createNextSubaddress(state.unlockedVault, label);
+      const ok = await persistUpdatedVault(
+        payload,
+        $("xmr-subaddr-msg"),
+        `Saved encrypted subaddress #${index}.`
+      );
+      if (ok) {
+        $("xmr-subaddr-label").value = "";
+        xmrSubaddrIndex = index;
+        await renderActiveChain();
+      }
+    } catch (err) {
+      $("xmr-subaddr-msg").textContent = err.message;
+    }
+    resetAutoLock(handleAutoLock);
+  });
+
+  $("xmr-toggle-primary-btn").addEventListener("click", async () => {
+    xmrShowPrimary = !xmrShowPrimary;
+    if (!xmrShowPrimary && xmrSubaddrIndex === 0) {
+      xmrSubaddrIndex = getNextUnusedIndex(state.unlockedVault);
+    }
     await renderActiveChain();
     resetAutoLock(handleAutoLock);
   });
@@ -463,6 +757,13 @@ function bindEvents() {
       $("reveal-pin-box").classList.remove("hidden");
       $("reveal-pin").focus();
       resetAutoLock(handleAutoLock);
+    }
+  });
+
+  $("reveal-pin").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      $("confirm-reveal-btn").click();
     }
   });
 
@@ -530,10 +831,462 @@ function bindEvents() {
     }
   });
 
+  $("saved-addr-select").addEventListener("change", (e) => {
+    if (e.target.value) {
+      $("send-to").value = e.target.value;
+    }
+  });
+
+  $("book-save-btn").addEventListener("click", async () => {
+    const msg = $("book-msg");
+    msg.textContent = "";
+    const chain = getChainById(state.activeChainId);
+    const label = $("book-label-input").value;
+    const address = $("send-to").value;
+
+    try {
+      const updated = addAddressBookEntry(state.unlockedVault, {
+        chainId: chain.id,
+        label,
+        address,
+      });
+      await persistUpdatedVault(
+        updated,
+        msg,
+        `Saved "${label.trim()}" inside your encrypted vault.`
+      );
+      $("book-label-input").value = "";
+      renderSavedAddresses(chain);
+    } catch (err) {
+      msg.textContent = err.message;
+    }
+  });
+
+  $("send-asset").addEventListener("change", () => {
+    const chain = getChainById(state.activeChainId);
+    const selected = $("send-asset").value;
+    if (selected === "native" || !selected) {
+      $("send-amount-label").textContent = chain.amountLabel || "Amount";
+    } else {
+      $("send-amount-label").textContent = `Amount (${selected})`;
+    }
+    $("send-result").classList.add("hidden");
+  });
+
   $("send-broadcast-btn").addEventListener("click", async () => {
     const out = $("send-result");
     out.classList.remove("hidden");
     const chain = getChainById(state.activeChainId);
+    if (chain.family === "evm") {
+      const to = $("send-to").value;
+      const amountStr = $("send-amount").value;
+      const selectedAsset = $("send-asset").value || "native";
+      const token =
+        selectedAsset !== "native" && chain.getTokens
+          ? chain.getTokens().find((t) => t.symbol === selectedAsset)
+          : null;
+
+      $("send-broadcast-btn").disabled = true;
+      out.textContent = "Fetching nonce and gas price…";
+      try {
+        const cleanAddr = validateEthAddress(to);
+        const fromAddr = await chain.derivePreviewAddress(state.unlockedVault.mnemonic);
+        const [nonce, fees] = await Promise.all([
+          chain.fetchNonce(fromAddr),
+          chain.estimateFee(),
+        ]);
+        const gwei = Number.parseFloat(String(fees.normal));
+        const gasPriceWei =
+          Number.isFinite(gwei) && gwei > 0 ? BigInt(Math.ceil(gwei * 1e9)) : 2_000_000_000n;
+
+        const signed = token
+          ? await chain.buildSignedTokenTx({
+              mnemonic: state.unlockedVault.mnemonic,
+              token,
+              toAddress: cleanAddr,
+              amountStr,
+              gasPriceWei,
+              nonce,
+            })
+          : await chain.buildSignedTx({
+              mnemonic: state.unlockedVault.mnemonic,
+              toAddress: cleanAddr,
+              amountEth: amountStr,
+              gasPriceWei,
+              nonce,
+            });
+
+        const assetLabel = token ? token.symbol : chain.symbol;
+        const ok = window.confirm(
+          `Broadcast ${chain.name} ${chain.networkName} ${assetLabel} transfer?\n\n` +
+            `To: ${cleanAddr}\n` +
+            `Amount: ${amountStr} ${assetLabel}\n` +
+            `Max gas fee: ${(Number(signed.maxFeeWei) / 1e18).toFixed(6)} ${chain.symbol}`
+        );
+        if (!ok) {
+          out.textContent = "Cancelled — transaction was NOT broadcast.";
+          return;
+        }
+        const txHash = await chain.broadcastTx(signed.rawHex);
+        out.textContent = `Broadcasted!\nTX Hash: ${txHash}`;
+        await renderActiveChain();
+      } catch (err) {
+        out.textContent = `Send failed: ${err.message}`;
+      } finally {
+        $("send-broadcast-btn").disabled = false;
+      }
+      resetAutoLock(handleAutoLock);
+      return;
+    }
+
+    if (chain.id === "sol") {
+      const to = $("send-to").value;
+      const amountStr = $("send-amount").value;
+      const selectedAsset = $("send-asset").value || "native";
+      const token =
+        selectedAsset !== "native" && chain.getTokens
+          ? chain.getTokens().find((t) => t.symbol === selectedAsset)
+          : null;
+
+      $("send-broadcast-btn").disabled = true;
+      out.textContent = "Fetching recent Solana blockhash…";
+      try {
+        const cleanAddr = validateNonEvmAddress("sol", to);
+        const recentBlockhash = await chain.fetchBlockhash();
+        const signed = token
+          ? await buildAndSignSplTransfer({
+              mnemonic: state.unlockedVault.mnemonic,
+              mintAddress: token.address,
+              toOwnerAddress: cleanAddr,
+              rawAmount: parseTokenUnits(amountStr, token.decimals),
+              recentBlockhash,
+            })
+          : await chain.buildSignedTx({
+              mnemonic: state.unlockedVault.mnemonic,
+              toAddress: cleanAddr,
+              amountStr,
+              recentBlockhash,
+            });
+        const label = token ? `${token.symbol} (SPL)` : "SOL";
+        const ok = window.confirm(
+          `Broadcast Solana ${chain.networkName} ${label} transaction?\n\n` +
+            `To: ${cleanAddr}\n` +
+            `Amount: ${amountStr} ${label}`
+        );
+        if (!ok) {
+          out.textContent = "Cancelled — transaction was NOT broadcast.";
+          return;
+        }
+        const sig = await chain.broadcastTx(signed.txBase64);
+        out.textContent = `Broadcasted!\nSignature: ${sig}`;
+        await renderActiveChain();
+      } catch (err) {
+        out.textContent = `Send failed: ${err.message}`;
+      } finally {
+        $("send-broadcast-btn").disabled = false;
+      }
+      resetAutoLock(handleAutoLock);
+      return;
+    }
+
+    if (chain.id === "bch") {
+      const to = $("send-to").value;
+      const amountSats = Math.round(Number($("send-amount").value) * 1e8);
+      $("send-broadcast-btn").disabled = true;
+      out.textContent = "Fetching Bitcoin Cash UTXOs…";
+      try {
+        const cleanAddr = validateP2pkhAddress(to, chain.networkParams, "BCH address", true, chain.networkName);
+        const fromAddr = await chain.derivePreviewAddress(state.unlockedVault.mnemonic);
+        const utxos = await chain.fetchUtxos(fromAddr);
+        const signed = await buildAndSignBchTx({
+          mnemonic: state.unlockedVault.mnemonic,
+          derivationPath: chain.derivationPath,
+          networkName: chain.networkName,
+          utxos,
+          toAddress: cleanAddr,
+          amountSats,
+          feeRateSatVb: 1,
+        });
+        const ok = window.confirm(
+          `Broadcast Bitcoin Cash ${chain.networkName} transaction?\n\n` +
+            `To: ${cleanAddr}\n` +
+            `Amount: ${(amountSats / 1e8).toFixed(8)} BCH\n` +
+            `Fee: ${signed.feeSats} sats`
+        );
+        if (!ok) {
+          out.textContent = "Cancelled — transaction was NOT broadcast.";
+          return;
+        }
+        const txid = await chain.broadcastTx(signed.hex);
+        out.textContent = `Broadcasted!\nTXID: ${txid}`;
+        await renderActiveChain();
+      } catch (err) {
+        out.textContent = `Send failed: ${err.message}`;
+      } finally {
+        $("send-broadcast-btn").disabled = false;
+      }
+      resetAutoLock(handleAutoLock);
+      return;
+    }
+
+    if (chain.id === "trx") {
+      const to = $("send-to").value;
+      const amountStr = $("send-amount").value;
+      const selectedAsset = $("send-asset").value || "native";
+      const token =
+        selectedAsset !== "native" && chain.getTokens
+          ? chain.getTokens().find((t) => t.symbol === selectedAsset)
+          : null;
+
+      $("send-broadcast-btn").disabled = true;
+      out.textContent = "Building unsigned Tron transaction…";
+      try {
+        const cleanTo = validateNonEvmAddress("trx", to);
+        const owner = await chain.derivePreviewAddress(state.unlockedVault.mnemonic);
+        const buildBody = token
+          ? {
+              owner_address: owner,
+              to_address: cleanTo,
+              contract_address: token.address,
+              parameter: encodeTrc20TransferParam(cleanTo, parseTokenUnits(amountStr, token.decimals)),
+            }
+          : {
+              owner_address: owner,
+              to_address: cleanTo,
+              amount: Number(parseTrxToSun(amountStr)),
+            };
+        const buildRes = await fetch(`/api/non-evm?coin=trx&net=${chain.networkName}&mode=trx_build`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(buildBody),
+        });
+        const unsignedTx = await buildRes.json();
+        if (!buildRes.ok || !unsignedTx?.txID) {
+          throw new Error(unsignedTx?.Error || unsignedTx?.error || "Failed to build Tron tx.");
+        }
+        const signedTx = await signTronTransaction(state.unlockedVault.mnemonic, unsignedTx);
+        const label = token ? `${token.symbol} (TRC-20)` : "TRX";
+        const ok = window.confirm(
+          `Broadcast Tron ${chain.networkName} ${label} transaction?\n\nTo: ${cleanTo}\nAmount: ${amountStr} ${label}`
+        );
+        if (!ok) {
+          out.textContent = "Cancelled — transaction was NOT broadcast.";
+          return;
+        }
+        const bRes = await fetch(`/api/non-evm?coin=trx&net=${chain.networkName}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ signedTx }),
+        });
+        const bData = await bRes.json();
+        if (!bRes.ok || !bData?.result) throw new Error(bData?.message || "Tron broadcast failed.");
+        out.textContent = `Broadcasted!\nTXID: ${signedTx.txID}`;
+        await renderActiveChain();
+      } catch (err) {
+        out.textContent = `Send failed: ${err.message}`;
+      } finally {
+        $("send-broadcast-btn").disabled = false;
+      }
+      resetAutoLock(handleAutoLock);
+      return;
+    }
+
+    if (chain.id === "xlm") {
+      const to = $("send-to").value;
+      const amountStr = $("send-amount").value;
+      $("send-broadcast-btn").disabled = true;
+      out.textContent = "Fetching Stellar account sequence…";
+      try {
+        const cleanTo = validateNonEvmAddress("xlm", to);
+        const owner = await chain.derivePreviewAddress(state.unlockedVault.mnemonic);
+        const seqRes = await fetch(
+          `/api/non-evm?coin=xlm&net=${chain.networkName}&mode=sequence&address=${encodeURIComponent(owner)}`
+        );
+        const seqData = await seqRes.json();
+        if (!seqRes.ok || !seqData?.sequence) throw new Error(seqData?.error || "Account not funded.");
+        const signed = await buildAndSignXlmPayment({
+          mnemonic: state.unlockedVault.mnemonic,
+          toAddress: cleanTo,
+          stroops: parseXlmToStroops(amountStr),
+          sequence: seqData.sequence,
+          networkName: chain.networkName,
+        });
+        const ok = window.confirm(
+          `Broadcast Stellar ${chain.networkName} payment?\n\nTo: ${cleanTo}\nAmount: ${amountStr} XLM\nFee: 100 stroops`
+        );
+        if (!ok) {
+          out.textContent = "Cancelled — transaction was NOT broadcast.";
+          return;
+        }
+        const bRes = await fetch(`/api/non-evm?coin=xlm&net=${chain.networkName}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ xdrBase64: signed.xdrBase64 }),
+        });
+        const bData = await bRes.json();
+        if (!bRes.ok || bData?.status >= 400) throw new Error(bData?.title || "Horizon broadcast failed.");
+        out.textContent = `Broadcasted!\nHash: ${bData?.hash || signed.txHash}`;
+        await renderActiveChain();
+      } catch (err) {
+        out.textContent = `Send failed: ${err.message}`;
+      } finally {
+        $("send-broadcast-btn").disabled = false;
+      }
+      resetAutoLock(handleAutoLock);
+      return;
+    }
+
+    if (chain.id === "xno") {
+      const to = $("send-to").value;
+      const amountStr = $("send-amount").value;
+      $("send-broadcast-btn").disabled = true;
+      out.textContent = "Fetching Nano account frontier…";
+      try {
+        const cleanTo = validateNonEvmAddress("xno", to);
+        const owner = await chain.derivePreviewAddress(state.unlockedVault.mnemonic);
+        const infoRes = await fetch(
+          `/api/non-evm?coin=xno&net=${chain.networkName}&mode=account_info&address=${encodeURIComponent(owner)}`
+        );
+        const info = await infoRes.json();
+        if (!infoRes.ok || !info?.frontier) throw new Error(info?.error || "Nano account not opened yet.");
+        const sendRaw = parseXnoToRaw(amountStr);
+        const currentRaw = BigInt(info.balance || "0");
+        if (sendRaw > currentRaw) throw new Error("Insufficient Nano balance.");
+        const signed = await buildAndSignNanoStateBlock({
+          mnemonic: state.unlockedVault.mnemonic,
+          previousHash: info.frontier,
+          representativeAddress: info.representative || owner,
+          newBalanceRaw: currentRaw - sendRaw,
+          linkAddress: cleanTo,
+        });
+        const ok = window.confirm(
+          `Broadcast Nano send block?\n\nTo: ${cleanTo}\nAmount: ${amountStr} XNO\nFee: 0 XNO`
+        );
+        if (!ok) {
+          out.textContent = "Cancelled — transaction was NOT broadcast.";
+          return;
+        }
+        const bRes = await fetch(`/api/non-evm?coin=xno&net=${chain.networkName}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ block: signed.block }),
+        });
+        const bData = await bRes.json();
+        if (!bRes.ok || bData?.error) throw new Error(bData?.error || "Nano publish failed.");
+        out.textContent = `Broadcasted!\nHash: ${bData?.hash || signed.hash}`;
+        await renderActiveChain();
+      } catch (err) {
+        out.textContent = `Send failed: ${err.message}`;
+      } finally {
+        $("send-broadcast-btn").disabled = false;
+      }
+      resetAutoLock(handleAutoLock);
+      return;
+    }
+
+    if (chain.family === "ton") {
+      const to = $("send-to").value;
+      const amountStr = $("send-amount").value;
+      const selectedAsset = $("send-asset").value || "native";
+      const token =
+        selectedAsset !== "native" && chain.getTokens
+          ? chain.getTokens().find((t) => t.symbol === selectedAsset)
+          : null;
+
+      $("send-broadcast-btn").disabled = true;
+      out.textContent = "Fetching TON wallet seqno…";
+      try {
+        const cleanTo = validateTonAddress(to);
+        const owner = await chain.derivePreviewAddress(state.unlockedVault.mnemonic);
+        const seqno = await chain.fetchSeqno(owner);
+
+        let signed;
+        if (token) {
+          const tokenBalances = await chain.fetchTokenBalances(owner);
+          const match = tokenBalances.find((t) => t.symbol === token.symbol);
+          if (!match?.jettonWalletAddress) {
+            throw new Error(
+              `No ${token.symbol} Jetton wallet found for this address yet.`
+            );
+          }
+          signed = await chain.buildSignedJettonTx({
+            mnemonic: state.unlockedVault.mnemonic,
+            token,
+            toAddress: cleanTo,
+            amountStr,
+            seqno,
+            jettonWalletAddress: match.jettonWalletAddress,
+          });
+        } else {
+          signed = await chain.buildSignedTx({
+            mnemonic: state.unlockedVault.mnemonic,
+            toAddress: cleanTo,
+            amountTon: amountStr,
+            seqno,
+          });
+        }
+
+        const label = token ? `${token.symbol} (Jetton)` : "TON";
+        const ok = window.confirm(
+          `Broadcast TON ${chain.networkName} ${label} transfer?\n\n` +
+            `To: ${cleanTo}\n` +
+            `Amount: ${amountStr} ${label}\n` +
+            `Seqno: ${seqno}`
+        );
+        if (!ok) {
+          out.textContent = "Cancelled — transaction was NOT broadcast.";
+          return;
+        }
+        const txHash = await chain.broadcastBoc(signed.bocBase64);
+        out.textContent = `Broadcasted!\nHash: ${txHash}`;
+        await renderActiveChain();
+      } catch (err) {
+        out.textContent = `Send failed: ${err.message}`;
+      } finally {
+        $("send-broadcast-btn").disabled = false;
+      }
+      resetAutoLock(handleAutoLock);
+      return;
+    }
+
+    if (chain.id === "doge" || chain.id === "dash") {
+      const to = $("send-to").value;
+      const amountSats = Math.round(Number($("send-amount").value) * 1e8);
+      $("send-broadcast-btn").disabled = true;
+      out.textContent = `Fetching ${chain.name} UTXOs and previous tx data…`;
+      try {
+        const cleanAddr = validateP2pkhAddress(to, chain.networkParams, `${chain.name} address`);
+        const fromAddr = await chain.derivePreviewAddress(state.unlockedVault.mnemonic);
+        const utxos = await chain.fetchUtxos(fromAddr);
+        const signed = await chain.buildSignedTx({
+          mnemonic: state.unlockedVault.mnemonic,
+          utxos,
+          toAddress: cleanAddr,
+          amountSats,
+          feeRateSatVb: chain.id === "doge" ? 10 : 2,
+        });
+        const ok = window.confirm(
+          `Broadcast ${chain.name} ${chain.networkName} transaction?\n\n` +
+            `To: ${cleanAddr}\n` +
+            `Amount: ${(amountSats / 1e8).toFixed(8)} ${chain.symbol}\n` +
+            `Fee: ${(signed.feeSats / 1e8).toFixed(8)} ${chain.symbol}`
+        );
+        if (!ok) {
+          out.textContent = "Cancelled — transaction was NOT broadcast.";
+          return;
+        }
+        const txid = await chain.broadcastTx(signed.hex);
+        out.textContent = `Broadcasted!\nTXID: ${txid}`;
+        await renderActiveChain();
+      } catch (err) {
+        out.textContent = `Send failed: ${err.message}`;
+      } finally {
+        $("send-broadcast-btn").disabled = false;
+      }
+      resetAutoLock(handleAutoLock);
+      return;
+    }
+
     if (chain.id !== "btc" && chain.id !== "ltc") {
       out.textContent = "Monero sending is not enabled yet. Export your keys under Backup to spend in Feather Wallet.";
       return;
@@ -615,6 +1368,74 @@ function bindEvents() {
           `To: ${cleanAddr}\n` +
           `Amount: ${sats.toLocaleString()} sats (${(sats / 1e8).toFixed(8)} ${chain.symbol})\n` +
           `Status: Ready for PSBT signing.`;
+      } else if (chain.family === "evm") {
+        const cleanAddr = validateEthAddress(to);
+        const selectedAsset = $("send-asset").value || "native";
+        const token =
+          selectedAsset !== "native" && chain.getTokens
+            ? chain.getTokens().find((t) => t.symbol === selectedAsset)
+            : null;
+        if (token) {
+          const raw = parseTokenUnits($("send-amount").value, token.decimals);
+          out.textContent =
+            `Valid ${chain.name} ${token.symbol} (ERC-20) transfer\n` +
+            `To: ${cleanAddr}\n` +
+            `Contract: ${token.address}\n` +
+            `Raw units: ${raw.toString()}`;
+        } else {
+          const wei = parseEthToWei($("send-amount").value);
+          out.textContent =
+            `Valid ${chain.name} ${chain.networkName} address (EIP-55)\n` +
+            `To: ${cleanAddr}\n` +
+            `Amount: ${wei.toString()} wei`;
+        }
+      } else if (chain.family === "utxo-legacy") {
+        const cleanAddr = validateP2pkhAddress(
+          to,
+          chain.networkParams,
+          `${chain.name} address`,
+          chain.useCashAddr,
+          chain.networkName
+        );
+        out.textContent =
+          `Valid ${chain.name} ${chain.networkName} address\n` +
+          `To: ${cleanAddr}`;
+      } else if (chain.family === "ton") {
+        const cleanAddr = validateTonAddress(to);
+        const selectedAsset = $("send-asset").value || "native";
+        const token =
+          selectedAsset !== "native" && chain.getTokens
+            ? chain.getTokens().find((t) => t.symbol === selectedAsset)
+            : null;
+        if (token) {
+          const raw = parseTokenUnits($("send-amount").value, token.decimals);
+          out.textContent =
+            `Valid TON ${token.symbol} (Jetton) transfer\n` +
+            `To: ${cleanAddr}\n` +
+            `Master: ${token.address}\n` +
+            `Raw units: ${raw.toString()}`;
+        } else {
+          out.textContent = `Valid TON ${chain.networkName} address (CRC16 OK)\nTo: ${cleanAddr}`;
+        }
+      } else if (chain.family === "non-evm") {
+        const cleanAddr = validateNonEvmAddress(chain.id, to);
+        const selectedAsset = $("send-asset").value || "native";
+        const token =
+          selectedAsset !== "native" && chain.getTokens
+            ? chain.getTokens().find((t) => t.symbol === selectedAsset)
+            : null;
+        if (token) {
+          const raw = parseTokenUnits($("send-amount").value, token.decimals);
+          out.textContent =
+            `Valid ${chain.name} ${token.symbol} (${token.standard}) transfer\n` +
+            `To: ${cleanAddr}\n` +
+            `Mint/Contract: ${token.address}\n` +
+            `Raw units: ${raw.toString()}`;
+        } else {
+          out.textContent =
+            `Valid ${chain.name} address\n` +
+            `To: ${cleanAddr}`;
+        }
       } else if (chain.id === "ltc") {
         const cleanAddr = validateLtcAddress(to, chain.networkName);
         out.textContent =
@@ -633,8 +1454,55 @@ function bindEvents() {
   });
 }
 
+function setupNodesModal() {
+  const modal = $("nodes-modal");
+  const open = () => {
+    const chain = getChainById(state.activeChainId);
+    const overrides = loadRpcOverrides(envConfig.env);
+    $("nodes-chain-label").textContent = `${chain.name} Custom RPC URL`;
+    $("nodes-url-input").value = overrides[chain.id] || "";
+    $("nodes-msg").textContent = "";
+    modal.classList.remove("hidden");
+    $("nodes-url-input").focus();
+  };
+  const close = () => modal.classList.add("hidden");
+
+  $("nodes-btn").addEventListener("click", open);
+  $("close-nodes-btn").addEventListener("click", close);
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) close();
+  });
+  $("nodes-save-btn").addEventListener("click", async () => {
+    const msg = $("nodes-msg");
+    msg.textContent = "";
+    try {
+      const chain = getChainById(state.activeChainId);
+      const clean = validateRpcUrl($("nodes-url-input").value);
+      const overrides = loadRpcOverrides(envConfig.env);
+      if (clean) overrides[chain.id] = clean;
+      else delete overrides[chain.id];
+      saveRpcOverrides(overrides, envConfig.env);
+      close();
+      await renderActiveChain();
+    } catch (err) {
+      msg.textContent = err.message;
+    }
+  });
+  $("nodes-reset-btn").addEventListener("click", async () => {
+    const chain = getChainById(state.activeChainId);
+    const overrides = loadRpcOverrides(envConfig.env);
+    delete overrides[chain.id];
+    saveRpcOverrides(overrides, envConfig.env);
+    $("nodes-url-input").value = "";
+    close();
+    await renderActiveChain();
+  });
+}
+
 bindEvents();
 setupSectionTabs();
+setupNetworkPicker();
+setupNodesModal();
 attachDragAndWheelScroll($("chain-tabs"));
 if (envConfig.isStaging) {
   $("env-badge").classList.remove("hidden");

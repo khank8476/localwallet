@@ -10,7 +10,8 @@ export const envConfig = getEnvironmentConfig();
 export const state = {
   env: envConfig.env,
   activeChainId: "btc",
-  unlockedVault: null, // { mnemonic, createdAt }
+  unlockedVault: null, // { mnemonic, createdAt, addressBook, xmrSubaddresses }
+  sessionKey: null, // non-extractable CryptoKey, cleared immediately on lock
   encryptedEnvelope: loadEnvelope(),
   lockTimer: null,
 };
@@ -35,8 +36,9 @@ export function clearEnvelope() {
   localStorage.removeItem(envConfig.vaultStorageKey);
 }
 
-export function setUnlockedVault(payload, onAutoLock) {
+export function setUnlockedVault(payload, onAutoLock, sessionKey = state.sessionKey) {
   state.unlockedVault = payload;
+  state.sessionKey = sessionKey || null;
   resetAutoLock(onAutoLock);
 }
 
@@ -45,6 +47,7 @@ export function lockVault() {
     state.unlockedVault.mnemonic = "";
     state.unlockedVault = null;
   }
+  state.sessionKey = null;
   if (state.lockTimer) {
     clearTimeout(state.lockTimer);
     state.lockTimer = null;
