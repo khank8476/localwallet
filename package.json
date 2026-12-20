@@ -1,0 +1,21 @@
+{
+  "name": "localwallet",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "A simple, open-source, local-first crypto wallet for Bitcoin, Monero, and Litecoin.",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/build.mjs && node dev-server.mjs",
+    "test": "node --test tests/vault.test.mjs tests/security.test.mjs tests/btc.test.mjs tests/btc-tx.test.mjs tests/xmr.test.mjs tests/ltc.test.mjs tests/qr.test.mjs tests/release.test.mjs"
+  },
+  "dependencies": {
+    "@scure/bip32": "2.5.0",
+    "@scure/bip39": "2.5.0",
+    "@scure/btc-signer": "2.5.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

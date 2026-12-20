@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self';"
+    />
+    <title>localwallet — Local Crypto Wallet</title>
+    <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
+    <link rel="stylesheet" href="./styles/vintage.css" />
+  </head>
+  <body>
+    <div class="container">
+      <header class="topbar">
+        <div class="brand">
+          <img src="./assets/favicon.svg" alt="localwallet mascot" class="brand-logo" width="46" height="46" />
+          <div class="brand-text">
+            <h1>localwallet</h1>
+            <p>Self-custodial crypto.</p>
+          </div>
+        </div>
+        <div class="btn-row">
+          <span id="env-badge" class="pill env-badge hidden">STAGING</span>
+          <button id="lock-btn" class="btn-secondary hidden" type="button">Lock</button>
+        </div>
+      </header>
+
+      <!-- Setup / Onboarding View -->
+      <section id="view-setup" class="card hero">
+        <h2>One quiet vault for every chain.</h2>
+        <p>
+          Your keys stay encrypted on this device—never on our servers. Built one network at a
+          time, starting with Bitcoin.
+        </p>
+
+        <div class="form-box">
+          <label for="setup-pin">Vault PIN or Passphrase</label>
+          <input
+            id="setup-pin"
+            type="password"
+            autocomplete="new-password"
+            placeholder="Minimum 6 characters"
+          />
+          <div id="pin-strength" class="strength-text">
+            Protected with 600k PBKDF2-SHA256 &amp; AES-GCM-256.
+          </div>
+
+          <label for="setup-mnemonic">Restore Seed Phrase (optional)</label>
+          <textarea
+            id="setup-mnemonic"
+            rows="2"
+            placeholder="Leave empty to create a new 12-word BIP-39 seed"
+          ></textarea>
+
+          <div class="btn-row">
+            <button id="create-vault-btn" class="btn-primary" type="button">Create Vault</button>
+            <button id="import-vault-btn" class="btn-secondary" type="button">
+              Import Backup
+            </button>
+            <input id="import-file-input" type="file" accept=".json,application/json" class="hidden" />
+          </div>
+          <div id="setup-error" class="error-box"></div>
+        </div>
+      </section>
+
+      <!-- Unlock View -->
+      <section id="view-unlock" class="card hero hidden">
+        <h2>Welcome back.</h2>
+        <p>Enter your PIN to unlock your local vault.</p>
+        <div class="form-box-sm">
+          <label for="unlock-pin">PIN or Passphrase</label>
+          <input id="unlock-pin" type="password" autocomplete="current-password" />
+          <div class="btn-row">
+            <button id="unlock-btn" class="btn-primary" type="button">Unlock</button>
+            <button id="wipe-btn" class="btn-danger" type="button">Erase</button>
+          </div>
+          <div id="unlock-error" class="error-box"></div>
+        </div>
+      </section>
+
+      <!-- Main Wallet Workspace -->
+      <main id="view-wallet" class="hidden">
+        <!-- Horizontally scrollable network selector (scales cleanly to many chains) -->
+        <div class="chain-tabs" id="chain-tabs" role="tablist" aria-label="Networks"></div>
+
+        <!-- Clean section tabs -->
+        <div class="section-tabs" id="section-tabs" role="tablist" aria-label="Wallet sections">
+          <button type="button" class="section-tab active" role="tab" data-panel="panel-overview" aria-selected="true" aria-controls="panel-overview">Overview</button>
+          <button type="button" class="section-tab" role="tab" data-panel="panel-send" aria-selected="false" aria-controls="panel-send">Send</button>
+          <button type="button" class="section-tab" role="tab" data-panel="panel-activity" aria-selected="false" aria-controls="panel-activity">Activity</button>
+          <button type="button" class="section-tab" role="tab" data-panel="panel-backup" aria-selected="false" aria-controls="panel-backup">Backup</button>
+        </div>
+
+        <!-- Panel 1: Overview & Receive -->
+        <section id="panel-overview" class="card" role="tabpanel">
+          <div class="card-head">
+            <h2 id="chain-title">Bitcoin</h2>
+            <span id="chain-badge" class="pill">Network</span>
+          </div>
+          <div id="chain-balance" class="balance-num">0.00000000 BTC</div>
+          <div id="chain-sub" class="muted">—</div>
+
+          <label class="label-spaced">Receiving Address</label>
+          <div id="chain-address" class="address-box">—</div>
+          <div class="qr-frame">
+            <img id="chain-qr" class="qr-img hidden" alt="Receiving address QR code" width="160" height="160" />
+          </div>
+          <div class="btn-row btn-row-start">
+            <button id="copy-addr-btn" class="btn-secondary" type="button">Copy Address</button>
+            <button id="new-subaddr-btn" class="btn-secondary hidden" type="button">New Subaddress</button>
+            <button id="refresh-btn" class="btn-secondary" type="button">Refresh</button>
+          </div>
+
+          <div class="meta-row">
+            <span>Standard</span>
+            <strong id="chain-standard">—</strong>
+          </div>
+          <div class="meta-row">
+            <span>Fees (Low / Std / Fast)</span>
+            <strong id="chain-fees">—</strong>
+          </div>
+          <div class="meta-row">
+            <span>Source</span>
+            <span id="chain-source" class="muted">—</span>
+          </div>
+        </section>
+
+        <!-- Panel 2: Send (curated dynamically per selected blockchain) -->
+        <section id="panel-send" class="card hidden" role="tabpanel">
+          <h2 id="send-title">Send Bitcoin</h2>
+          <p id="send-subtitle" class="muted sub-lead">
+            Validates destination address &amp; dust limit before signing locally.
+          </p>
+
+          <label for="send-to">Recipient Address</label>
+          <input id="send-to" type="text" autocomplete="off" placeholder="bc1q..." />
+
+          <label id="send-amount-label" for="send-amount">Amount (sats)</label>
+          <input id="send-amount" type="number" step="any" min="0" placeholder="e.g. 50000" />
+
+          <div class="btn-row btn-row-start">
+            <button id="send-validate-btn" class="btn-secondary" type="button">
+              Validate
+            </button>
+            <button id="send-broadcast-btn" class="btn-amber" type="button">
+              Sign &amp; Send
+            </button>
+          </div>
+          <div id="send-result" class="address-box swap-out hidden"></div>
+        </section>
+
+        <!-- Panel 3: Recent Activity (curated dynamically per selected blockchain) -->
+        <section id="panel-activity" class="card hidden" role="tabpanel">
+          <div class="card-head">
+            <h3 id="history-title">Bitcoin Activity</h3>
+            <span id="history-count" class="pill">0</span>
+          </div>
+          <div id="history-list" class="muted">No Bitcoin transactions yet.</div>
+        </section>
+
+        <!-- Panel 4: Backup & PIN-Protected Reveal (curated per selected blockchain) -->
+        <section id="panel-backup" class="card hidden" role="tabpanel">
+          <div class="card-head">
+            <div>
+              <h3 id="backup-title">Backup &amp; Recovery</h3>
+              <p id="backup-subtitle" class="muted sub-tight">
+                Encrypted export stays locked. Reveal requires your PIN.
+              </p>
+            </div>
+            <div class="btn-row">
+              <button id="export-vault-btn" class="btn-secondary" type="button">Export Backup</button>
+              <button id="toggle-seed-btn" class="btn-secondary" type="button">Reveal Keys</button>
+            </div>
+          </div>
+
+          <div id="reveal-pin-box" class="form-box-reveal hidden">
+            <label for="reveal-pin">Re-enter PIN to Reveal Seed</label>
+            <div class="btn-row btn-row-start">
+              <input id="reveal-pin" type="password" autocomplete="current-password" placeholder="Vault PIN" />
+              <button id="confirm-reveal-btn" class="btn-primary" type="button">Confirm</button>
+            </div>
+            <div id="reveal-error" class="error-box"></div>
+          </div>
+
+          <div id="seed-box" class="address-box hidden"></div>
+        </section>
+      </main>
+
+      <footer>Open-source · Zero trackers · Non-custodial by design.</footer>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
