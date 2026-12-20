@@ -37,9 +37,12 @@ const BLOCKSCOUT_HISTORY_BASES = {
   base: "https://base.blockscout.com/api/v2",
   "base-sepolia": "https://base-sepolia.blockscout.com/api/v2",
   arbitrum: "https://arbitrum.blockscout.com/api/v2",
+  "arbitrum-sepolia": "https://arbitrum-sepolia.blockscout.com/api/v2",
   optimism: "https://optimism.blockscout.com/api/v2",
+  "optimism-sepolia": "https://optimism-sepolia.blockscout.com/api/v2",
   polygon: "https://polygon.blockscout.com/api/v2",
   gnosis: "https://gnosis.blockscout.com/api/v2",
+  "gnosis-chiado": "https://gnosis-chiado.blockscout.com/api/v2",
 };
 
 export default async function handler(req, res) {
@@ -48,10 +51,14 @@ export default async function handler(req, res) {
 
   // Read-only EVM transaction history via Blockscout v2 (no API key required)
   if (mode === "history") {
-    const base = BLOCKSCOUT_HISTORY_BASES[net];
     const address = String(req.query?.address || "").trim();
-    if (!base || !/^0x[0-9a-fA-F]{40}$/.test(address)) {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(address)) {
       return res.status(400).json({ error: "Invalid history request." });
+    }
+    const base = BLOCKSCOUT_HISTORY_BASES[net];
+    if (!base) {
+      // Testnet without public Blockscout v2 (e.g. polygon-amoy) — fail softly
+      return res.status(200).json({ history: [] });
     }
     try {
       const r = await fetch(`${base}/addresses/${address}/transactions`, {
@@ -59,11 +66,23 @@ export default async function handler(req, res) {
       });
       if (!r.ok) return res.status(200).json({ history: [] });
       const data = await r.json();
-      const history = (data?.items || []).slice(0, 10).map((tx) => ({
-        id: `${String(tx.hash || "").slice(0, 12)}…`,
-        status: tx.status === "ok" ? "Confirmed" : tx.status || "Pending",
-        fee: tx.fee?.value ? `${(Number(tx.fee.value) / 1e18).toFixed(6)}` : "—",
-      }));
+      const addrLower = address.toLowerCase();
+      const history = (data?.items || []).slice(0, 15).map((tx) => {
+        const toAddr = String(tx.to?.hash || "").toLowerCase();
+        const isIn = toAddr === addrLower;
+        const val = tx.value ? Number(tx.value) / 1e18 : 0;
+        const fullId = String(tx.hash || "");
+        return {
+          id: `${fullId.slice(0, 10)}…${fullId.slice(-6)}`,
+          fullId,
+          direction: isIn ? "in" : "out",
+          amount: `${isIn ? "+" : "-"}${val.toFixed(6)}`,
+          status: tx.status === "ok" ? "Confirmed" : tx.status || "Pending",
+          confirmed: tx.status === "ok",
+          time: tx.timestamp ? new Date(tx.timestamp).toLocaleString() : "—",
+          fee: tx.fee?.value ? `${(Number(tx.fee.value) / 1e18).toFixed(6)}` : "—",
+        };
+      });
       res.setHeader("Cache-Control", "s-maxage=20, stale-while-revalidate=40");
       return res.status(200).json({ history });
     } catch {

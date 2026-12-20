@@ -3,6 +3,7 @@
  * Note: Broadcasting also requires a small anti-spam Proof-of-Work (`work` nonce).
  */
 import { blake2b } from "@noble/hashes/blake2.js";
+import { sha512 } from "@noble/hashes/sha2.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { mnemonicToSeed } from "../../core/seed.js";
 import { deriveSlip10Ed25519, validateNonEvmAddress } from "./networks.js";
@@ -84,10 +85,12 @@ export function decodeNanoAccountToPubKey(address) {
 }
 
 /**
- * Signs a 32-byte Nano block hash using Ed25519 with Blake2b-512 (Nano's native curve tweak).
+ * Signs a 32-byte Nano block hash using the SLIP-0010 Ed25519 scalar (`sha512`)
+ * with Nano's native Blake2b-512 signature challenge/nonce so the signature
+ * verifies against the exact public key encoded in the `nano_...` address.
  */
 export function signNanoHash(hash32, privKey32) {
-  const h = blake2b(privKey32, { dkLen: 64 });
+  const h = sha512(privKey32);
   h[0] &= 248;
   h[31] &= 127;
   h[31] |= 64;
@@ -109,18 +112,22 @@ export function signNanoHash(hash32, privKey32) {
 }
 
 /**
- * Builds and signs a real Nano `state` send block (ready to attach PoW `work` & publish).
+ * Builds and signs a real Nano `state` block (ready to attach PoW `work` & publish).
  */
 export async function buildAndSignNanoStateBlock({
   mnemonic,
+  accountAddress,
   previousHash,
   representativeAddress,
   newBalanceRaw,
   linkAddress,
+  linkHashHex,
 }) {
   const prev = hexToBytes32(previousHash);
   const repPub = decodeNanoAccountToPubKey(representativeAddress);
-  const linkPub = decodeNanoAccountToPubKey(linkAddress);
+  const linkBytes = linkHashHex
+    ? hexToBytes32(linkHashHex)
+    : decodeNanoAccountToPubKey(linkAddress);
   const balanceBytes = bigIntTo16BE(newBalanceRaw);
 
   const seed = await mnemonicToSeed(mnemonic);
@@ -129,10 +136,10 @@ export async function buildAndSignNanoStateBlock({
   try {
     const keys = deriveSlip10Ed25519(seed, [44, 165, 0]);
     privKey = keys.privateKey;
-    const { publicKey: acctPub } = signNanoHash(new Uint8Array(32), privKey);
+    const acctPub = keys.publicKey;
 
     const blockHash = blake2b(
-      concatBytes(STATE_PREAMBLE, acctPub, prev, repPub, balanceBytes, linkPub),
+      concatBytes(STATE_PREAMBLE, acctPub, prev, repPub, balanceBytes, linkBytes),
       { dkLen: 32 }
     );
     const { signature } = signNanoHash(blockHash, privKey);
@@ -140,12 +147,14 @@ export async function buildAndSignNanoStateBlock({
     return {
       hash: bytesToHex(blockHash),
       signature: bytesToHex(signature),
+      accountPubKey: bytesToHex(acctPub),
       block: {
         type: "state",
+        account: accountAddress || undefined,
         previous: previousHash.toUpperCase(),
         representative: representativeAddress,
         balance: BigInt(newBalanceRaw).toString(),
-        link: bytesToHex(linkPub),
+        link: bytesToHex(linkBytes),
         signature: bytesToHex(signature),
       },
     };

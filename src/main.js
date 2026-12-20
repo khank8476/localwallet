@@ -12,6 +12,7 @@ import { parseSolToLamports, parseTrxToSun, parseXlmToStroops, parseXnoToRaw } f
 import { encodeTrc20TransferParam, signTronTransaction } from "./chains/non-evm/trx-tx.js";
 import { buildAndSignXlmPayment } from "./chains/non-evm/xlm-tx.js";
 import { buildAndSignNanoStateBlock } from "./chains/non-evm/xno-tx.js";
+import { generateNanoWork } from "./chains/non-evm/xno-pow.js";
 import { validateTonAddress } from "./chains/ton/ton.js";
 import { validateXmrAddress } from "./chains/xmr/adapter.js";
 import { getXmrConfig } from "./chains/xmr/config.js";
@@ -28,6 +29,8 @@ import {
   getEntriesForChain,
 } from "./core/addressbook.js";
 import { renderQrDataUrl } from "./core/qr.js";
+import { getTxExplorerUrl } from "./core/explorer.js";
+import { startLiveMonitor, stopLiveMonitor } from "./core/live-monitor.js";
 import {
   getEffectiveRpcLabel,
   loadRpcOverrides,
@@ -64,6 +67,7 @@ const $ = (id) => document.getElementById(id);
 let seedHideTimer = null;
 let xmrSubaddrIndex = 1; // Privacy default: subaddress #1 (never primary #0)
 let xmrShowPrimary = false;
+const historyCache = new Map(); // Prevents Activity list blinking on transient API glitches
 
 function hideSeedBox() {
   if (seedHideTimer) {
@@ -264,29 +268,71 @@ function setupSectionTabs() {
   attachArrowNav(tabs);
 }
 
-function renderHistory(items, chainName) {
+function renderHistory(items, chainName, cacheKey = "") {
   const container = $("history-list");
+  let list = items;
+  if (!Array.isArray(list)) {
+    // Transient upstream failure — keep last known rows instead of blinking empty
+    list = (cacheKey && historyCache.get(cacheKey)) || [];
+  } else if (cacheKey) {
+    if (list.length > 0 || !historyCache.has(cacheKey)) {
+      historyCache.set(cacheKey, list);
+    }
+  }
+
   container.textContent = "";
   $("history-title").textContent = `${chainName} Activity`;
-  $("history-count").textContent = String(items.length);
+  $("history-count").textContent = String(list.length);
 
-  if (!items.length) {
+  if (!list.length) {
     container.textContent = `No ${chainName} transactions yet.`;
     return;
   }
 
-  for (const tx of items) {
+  for (const tx of list) {
     const row = document.createElement("div");
-    row.className = "tx-row";
+    row.className = "tx-row tx-row-rich";
 
-    const idSpan = document.createElement("span");
-    idSpan.textContent = tx.id;
+    const top = document.createElement("div");
+    top.className = "tx-row-top";
+
+    const chain = getChainById(state.activeChainId);
+    const explorerUrl = getTxExplorerUrl(chain.id, chain.networkName, tx.fullId);
+    let idNode;
+    if (explorerUrl) {
+      idNode = document.createElement("a");
+      idNode.href = explorerUrl;
+      idNode.target = "_blank";
+      idNode.rel = "noopener noreferrer";
+      idNode.className = "tx-id tx-link";
+      idNode.textContent = `${tx.id} ↗`;
+      idNode.title = `View on explorer: ${tx.fullId}`;
+    } else {
+      idNode = document.createElement("span");
+      idNode.className = "tx-id";
+      idNode.textContent = tx.id;
+      if (tx.fullId) idNode.title = tx.fullId;
+    }
+
+    const rightSpan = document.createElement("span");
+    rightSpan.className = `tx-amount ${tx.direction === "in" ? "tx-in" : tx.direction === "out" ? "tx-out" : ""}`;
+    rightSpan.textContent = tx.amount || tx.fee || "—";
+
+    top.append(idNode, rightSpan);
+
+    const meta = document.createElement("div");
+    meta.className = "tx-row-meta";
+
     const statusSpan = document.createElement("span");
+    statusSpan.className = `pill ${tx.confirmed === false ? "tx-pending" : "tx-confirmed"}`;
     statusSpan.textContent = tx.status;
-    const feeSpan = document.createElement("span");
-    feeSpan.textContent = tx.fee;
 
-    row.append(idSpan, statusSpan, feeSpan);
+    const detailSpan = document.createElement("span");
+    detailSpan.className = "muted";
+    detailSpan.textContent = [tx.time, tx.fee ? `Fee: ${tx.fee}` : ""].filter(Boolean).join(" · ");
+
+    meta.append(statusSpan, detailSpan);
+    row.append(top, meta);
     container.appendChild(row);
   }
 }
@@ -491,10 +537,17 @@ async function renderActiveChain() {
   $("fee-normal").textContent = fees.normal;
   $("fee-fast").textContent = fees.priority;
   $("chain-source").textContent = `${bal.source} · ${getEffectiveRpcLabel(chain, rpcOverrides)}`;
-  renderHistory(history, chain.name);
+  const cacheKey = `${chain.id}:${address}`;
+  renderHistory(history, chain.name, cacheKey);
 
   if (chain.id === "xmr") {
     await renderXmrSubaddresses(chain);
+  }
+
+  if (chain.id === "xno" && chain.networkName === "mainnet") {
+    await checkXnoReceivable(chain, address);
+  } else {
+    $("xno-pocket-banner").classList.add("hidden");
   }
 
   if (chain.fetchTokenBalances) {
@@ -518,9 +571,79 @@ async function renderActiveChain() {
       $("token-section").classList.add("hidden");
     }
   }
+
+  startLiveMonitor({
+    chain,
+    address,
+    onStatus(status) {
+      const pill = $("live-status-pill");
+      if (!pill) return;
+      pill.classList.remove("is-live", "is-offline");
+      if (status === "live") {
+        pill.textContent = "Live";
+        pill.classList.add("is-live");
+      } else if (status === "connecting") {
+        pill.textContent = "Connecting…";
+      } else {
+        pill.textContent = "Offline";
+        pill.classList.add("is-offline");
+      }
+    },
+    async onUpdate(diff) {
+      const toast = $("live-toast");
+      if (toast) {
+        toast.textContent = diff.isMempoolBlock
+          ? `New ${chain.name} block detected — refreshing…`
+          : diff.newTx
+          ? `New ${chain.name} transaction detected${diff.pendingCount ? ` (${diff.pendingCount} pending)` : ""} — updated.`
+          : `${chain.name} balance updated.`;
+        toast.classList.remove("hidden");
+        setTimeout(() => toast.classList.add("hidden"), 6000);
+      }
+      if (state.unlockedVault && state.activeChainId === chain.id) {
+        const [freshBal, freshHistory] = await Promise.all([
+          chain.fetchBalance(address),
+          chain.getHistory(address),
+        ]);
+        if (freshBal && !String(freshBal.confirmed || "").startsWith("Offline")) {
+          $("chain-balance").textContent = `${freshBal.balance} ${freshBal.unit}`;
+          $("chain-sub").textContent = freshBal.confirmed;
+        }
+        renderHistory(freshHistory, chain.name, cacheKey);
+      }
+    },
+  });
+}
+
+let pendingXnoBlocks = [];
+
+async function checkXnoReceivable(chain, address) {
+  const banner = $("xno-pocket-banner");
+  const summary = $("xno-pocket-summary");
+  const msg = $("xno-pocket-msg");
+  try {
+    const res = await fetch(
+      `/api/non-evm?coin=xno&net=${chain.networkName}&mode=receivable&address=${encodeURIComponent(address)}`
+    );
+    const data = await res.json();
+    pendingXnoBlocks = Array.isArray(data?.blocks) ? data.blocks : [];
+    if (pendingXnoBlocks.length === 0) {
+      banner.classList.add("hidden");
+      return;
+    }
+    const totalRaw = pendingXnoBlocks.reduce((s, b) => s + BigInt(b.amountRaw || "0"), 0n);
+    const whole = totalRaw / 10n ** 30n;
+    const frac = (totalRaw % 10n ** 30n).toString().padStart(30, "0").slice(0, 6);
+    summary.textContent = `${whole}.${frac} XNO (${pendingXnoBlocks.length} block${pendingXnoBlocks.length > 1 ? "s" : ""})`;
+    msg.textContent = "";
+    banner.classList.remove("hidden");
+  } catch {
+    banner.classList.add("hidden");
+  }
 }
 
 function handleAutoLock() {
+  stopLiveMonitor();
   hideSeedBox();
   showView(state.encryptedEnvelope ? "view-unlock" : "view-setup");
 }
@@ -678,6 +801,71 @@ function bindEvents() {
   $("refresh-btn").addEventListener("click", async () => {
     resetAutoLock(handleAutoLock);
     await renderActiveChain();
+  });
+
+  $("xno-pocket-btn").addEventListener("click", async () => {
+    const btn = $("xno-pocket-btn");
+    const msg = $("xno-pocket-msg");
+    const chain = getChainById(state.activeChainId);
+    if (chain.id !== "xno" || !pendingXnoBlocks.length) return;
+
+    btn.disabled = true;
+    btn.textContent = "Receiving…";
+    msg.textContent = "Signing Nano receive state block…";
+    try {
+      const owner = await chain.derivePreviewAddress(state.unlockedVault.mnemonic);
+      const infoRes = await fetch(
+        `/api/non-evm?coin=xno&net=${chain.networkName}&mode=account_info&address=${encodeURIComponent(owner)}`
+      );
+      const info = await infoRes.json();
+      let frontier = info?.frontier || "0".repeat(64);
+      let balanceRaw = BigInt(info?.balance || "0");
+      const rep = info?.representative || owner;
+      const zeroHash = "0".repeat(64);
+
+      let receivedCount = 0;
+      for (const blk of pendingXnoBlocks) {
+        const isOpen = frontier === zeroHash;
+        const newBal = balanceRaw + BigInt(blk.amountRaw || "0");
+        const signed = await buildAndSignNanoStateBlock({
+          mnemonic: state.unlockedVault.mnemonic,
+          accountAddress: owner,
+          previousHash: frontier,
+          representativeAddress: rep,
+          newBalanceRaw: newBal,
+          linkHashHex: blk.hash,
+        });
+        msg.textContent = "Computing local Nano PoW (1–2s)…";
+        const workTarget = isOpen ? signed.accountPubKey : frontier;
+        const work = await generateNanoWork(workTarget, { isReceive: true });
+        msg.textContent = "Publishing receive block…";
+        const pubRes = await fetch(`/api/non-evm?coin=xno&net=${chain.networkName}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            subtype: isOpen ? "open" : "receive",
+            workHash: signed.accountPubKey,
+            block: { ...signed.block, work },
+          }),
+        });
+        const pubData = await pubRes.json();
+        if (!pubRes.ok || pubData?.error) {
+          throw new Error(pubData?.error || "Failed to publish Nano receive block.");
+        }
+        frontier = pubData?.hash || signed.hash;
+        balanceRaw = newBal;
+        receivedCount += 1;
+      }
+      msg.textContent = `Received ${receivedCount} pending block${receivedCount > 1 ? "s" : ""} (0 fee)!`;
+      pendingXnoBlocks = [];
+      await renderActiveChain();
+    } catch (err) {
+      msg.textContent = `Receive failed: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Receive Pending";
+    }
+    resetAutoLock(handleAutoLock);
   });
 
   $("new-subaddr-btn").addEventListener("click", async () => {
@@ -1154,6 +1342,7 @@ function bindEvents() {
         if (sendRaw > currentRaw) throw new Error("Insufficient Nano balance.");
         const signed = await buildAndSignNanoStateBlock({
           mnemonic: state.unlockedVault.mnemonic,
+          accountAddress: owner,
           previousHash: info.frontier,
           representativeAddress: info.representative || owner,
           newBalanceRaw: currentRaw - sendRaw,

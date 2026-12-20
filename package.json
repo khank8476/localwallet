@@ -8,7 +8,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "dev": "node scripts/build.mjs && node dev-server.mjs",
-    "test": "node --test tests/vault.test.mjs tests/security.test.mjs tests/btc.test.mjs tests/btc-tx.test.mjs tests/xmr.test.mjs tests/xmr-subaddr.test.mjs tests/xmr-wasm.test.mjs tests/ltc.test.mjs tests/eth.test.mjs tests/evm.test.mjs tests/erc20.test.mjs tests/utxo.test.mjs tests/non-evm.test.mjs tests/spl-trc20.test.mjs tests/ton.test.mjs tests/ton-tx.test.mjs tests/tx-families.test.mjs tests/all-signers.test.mjs tests/step3.test.mjs tests/qr.test.mjs tests/release.test.mjs"
+    "test": "node --test tests/vault.test.mjs tests/security.test.mjs tests/btc.test.mjs tests/btc-tx.test.mjs tests/xmr.test.mjs tests/xmr-subaddr.test.mjs tests/xmr-wasm.test.mjs tests/ltc.test.mjs tests/eth.test.mjs tests/evm.test.mjs tests/erc20.test.mjs tests/utxo.test.mjs tests/non-evm.test.mjs tests/spl-trc20.test.mjs tests/ton.test.mjs tests/ton-tx.test.mjs tests/tx-families.test.mjs tests/all-signers.test.mjs tests/step3.test.mjs tests/qr.test.mjs tests/live-monitor.test.mjs tests/release.test.mjs"
   },
   "dependencies": {
     "@scure/bip32": "2.5.0",

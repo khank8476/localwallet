@@ -75,7 +75,9 @@ async function fetchXnoBalance(address, net) {
   });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const data = await r.json();
-  const raw = BigInt(data?.balance ?? "0");
+  const confirmed = BigInt(data?.balance ?? "0");
+  const receivable = BigInt(data?.receivable ?? data?.pending ?? "0");
+  const raw = confirmed + receivable;
   const whole = raw / 10n ** 30n;
   const frac = (raw % 10n ** 30n).toString().padStart(30, "0").slice(0, 6);
   return `${whole}.${frac}`;
@@ -140,45 +142,95 @@ async function fetchHistory(coin, address, net) {
     });
     if (!r.ok) return [];
     const data = await r.json();
-    return (data?.result || []).map((tx) => ({
-      id: `${String(tx.signature || "").slice(0, 12)}…`,
-      status: tx.err ? "Failed" : tx.confirmationStatus || "Confirmed",
-      fee: tx.slot ? `Slot #${tx.slot}` : "—",
-    }));
+    return (data?.result || []).map((tx) => {
+      const fullId = String(tx.signature || "");
+      return {
+        id: `${fullId.slice(0, 12)}…`,
+        fullId,
+        status: tx.err ? "Failed" : tx.confirmationStatus || "Confirmed",
+        confirmed: !tx.err,
+        time: tx.blockTime ? new Date(tx.blockTime * 1000).toLocaleString() : "—",
+        fee: tx.slot ? `Slot #${tx.slot}` : "—",
+      };
+    });
   }
   if (coin === "trx") {
     const r = await fetch(`${trxBase(net)}/v1/accounts/${address}/transactions?limit=10`, { headers: { Accept: "application/json" } });
     if (!r.ok) return [];
     const data = await r.json();
-    return (data?.data || []).map((tx) => ({
-      id: `${String(tx.txID || "").slice(0, 12)}…`,
-      status: tx.ret?.[0]?.contractRet || "Confirmed",
-      fee: tx.net_fee ? `${tx.net_fee} sun` : "—",
-    }));
+    return (data?.data || []).map((tx) => {
+      const fullId = String(tx.txID || "");
+      return {
+        id: `${fullId.slice(0, 12)}…`,
+        fullId,
+        status: tx.ret?.[0]?.contractRet || "Confirmed",
+        confirmed: tx.ret?.[0]?.contractRet === "SUCCESS",
+        time: tx.block_timestamp ? new Date(tx.block_timestamp).toLocaleString() : "—",
+        fee: tx.net_fee ? `${tx.net_fee} sun` : "—",
+      };
+    });
   }
   if (coin === "xlm") {
     const r = await fetch(`${xlmBase(net)}/accounts/${address}/transactions?order=desc&limit=10`, { headers: { Accept: "application/json" } });
     if (!r.ok) return [];
     const data = await r.json();
-    return (data?._embedded?.records || []).map((tx) => ({
-      id: `${String(tx.hash || "").slice(0, 12)}…`,
-      status: tx.successful ? "Confirmed" : "Failed",
-      fee: tx.fee_charged ? `${tx.fee_charged} stroops` : "—",
-    }));
+    return (data?._embedded?.records || []).map((tx) => {
+      const fullId = String(tx.hash || "");
+      return {
+        id: `${fullId.slice(0, 12)}…`,
+        fullId,
+        status: tx.successful ? "Confirmed" : "Failed",
+        confirmed: Boolean(tx.successful),
+        time: tx.created_at ? new Date(tx.created_at).toLocaleString() : "—",
+        fee: tx.fee_charged ? `${tx.fee_charged} stroops` : "—",
+      };
+    });
   }
   if (coin === "xno" && net === "mainnet") {
-    const r = await fetch(xnoEndpoint(), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "account_history", account: address, count: "10" }),
-    });
-    if (!r.ok) return [];
-    const data = await r.json();
-    return (Array.isArray(data?.history) ? data.history : []).map((tx) => ({
-      id: `${String(tx.hash || "").slice(0, 12)}…`,
-      status: tx.type || "Confirmed",
-      fee: "0 XNO",
-    }));
+    const [histRes, recvRes] = await Promise.all([
+      fetch(xnoEndpoint(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "account_history", account: address, count: "10" }),
+      }),
+      fetch(xnoEndpoint(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "receivable", account: address, count: "10", threshold: "1" }),
+      }).catch(() => null),
+    ]);
+    const items = [];
+    if (recvRes && recvRes.ok) {
+      const rData = await recvRes.json();
+      const blocks = Array.isArray(rData?.blocks) ? rData.blocks : Object.keys(rData?.blocks || {});
+      for (const hash of blocks) {
+        const fullId = String(hash || "");
+        if (!fullId) continue;
+        items.push({
+          id: `${fullId.slice(0, 12)}…`,
+          fullId,
+          status: "Receivable (pending)",
+          confirmed: false,
+          time: "Awaiting receive block",
+          fee: "0 XNO",
+        });
+      }
+    }
+    if (histRes.ok) {
+      const data = await histRes.json();
+      for (const tx of Array.isArray(data?.history) ? data.history : []) {
+        const fullId = String(tx.hash || "");
+        items.push({
+          id: `${fullId.slice(0, 12)}…`,
+          fullId,
+          status: tx.type || "Confirmed",
+          confirmed: true,
+          time: tx.local_timestamp ? new Date(Number(tx.local_timestamp) * 1000).toLocaleString() : "—",
+          fee: "0 XNO",
+        });
+      }
+    }
+    return items;
   }
   return [];
 }
@@ -298,26 +350,52 @@ export default async function handler(req, res) {
 
     if (coin === "xno") {
       const block = req.body?.block;
+      const requestedSubtype = String(req.body?.subtype || "send").toLowerCase();
+      const allowedSubtypes = new Set(["send", "receive", "open"]);
+      if (!allowedSubtypes.has(requestedSubtype)) {
+        return res.status(400).json({ error: "Disallowed Nano block subtype." });
+      }
       if (!block || block.type !== "state" || !/^[0-9A-F]{128}$/i.test(String(block.signature || ""))) {
         return res.status(400).json({ error: "Invalid Nano state block." });
       }
+      const zeroHash = "0".repeat(64);
+      const isOpen = String(block.previous || "") === zeroHash;
+      const workTarget = isOpen
+        ? String(req.body?.workHash || "")
+        : String(block.previous || "");
       try {
-        let work = block.work;
-        if (!work && block.previous) {
+        let work = /^[0-9a-f]{16}$/i.test(String(block.work || "")) ? block.work : "";
+        if (!work && /^[0-9A-F]{64}$/i.test(workTarget)) {
           const wr = await fetch(xnoEndpoint(), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "work_generate", hash: block.previous }),
+            body: JSON.stringify({
+              action: "work_generate",
+              hash: workTarget,
+              difficulty: requestedSubtype === "send" ? "fffffff800000000" : "fffffe0000000000",
+            }),
           });
           if (wr.ok) {
             const wd = await wr.json();
-            work = wd?.work;
+            if (/^[0-9a-f]{16}$/i.test(String(wd?.work || ""))) {
+              work = wd.work;
+            }
           }
+        }
+        if (!work) {
+          return res.status(502).json({
+            error: "Missing Nano PoW work (RPC work_generate disabled).",
+          });
         }
         const r = await fetch(xnoEndpoint(), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "process", json_block: "true", subtype: "send", block: { ...block, work } }),
+          body: JSON.stringify({
+            action: "process",
+            json_block: "true",
+            subtype: requestedSubtype,
+            block: { ...block, work },
+          }),
         });
         const text = await r.text();
         res.setHeader("Content-Type", "application/json");
@@ -370,10 +448,51 @@ export default async function handler(req, res) {
         body: JSON.stringify({ action: "account_info", account: address, representative: "true" }),
       });
       const data = await r.json();
+      if (data?.error && /not found/i.test(data.error)) {
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(200).json({
+          opened: false,
+          frontier: "0".repeat(64),
+          balance: "0",
+          representative: address,
+        });
+      }
       res.setHeader("Cache-Control", "no-store");
-      return res.status(r.status).json(data);
+      return res.status(r.status).json({ ...data, opened: true });
     } catch {
       return res.status(502).json({ error: "Upstream Nano RPC unreachable." });
+    }
+  }
+
+  if (mode === "receivable" && coin === "xno") {
+    if (net !== "mainnet") return res.status(200).json({ blocks: [] });
+    try {
+      const r = await fetch(xnoEndpoint(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "receivable",
+          account: address,
+          count: "10",
+          threshold: "1",
+          include_amount: "true",
+        }),
+      });
+      if (!r.ok) return res.status(200).json({ blocks: [] });
+      const data = await r.json();
+      const rawBlocks = data?.blocks && typeof data.blocks === "object" && !Array.isArray(data.blocks)
+        ? Object.entries(data.blocks)
+        : [];
+      const blocks = rawBlocks.map(([hash, amt]) => {
+        const raw = BigInt(typeof amt === "string" ? amt : amt?.amount || "0");
+        const whole = raw / 10n ** 30n;
+        const frac = (raw % 10n ** 30n).toString().padStart(30, "0").slice(0, 6);
+        return { hash, amountRaw: raw.toString(), amountXno: `${whole}.${frac}` };
+      });
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(200).json({ blocks });
+    } catch {
+      return res.status(200).json({ blocks: [] });
     }
   }
 

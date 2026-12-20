@@ -117,10 +117,24 @@
             <div class="overview-main">
               <div class="card-head">
                 <h2 id="chain-title">Bitcoin</h2>
-                <span id="chain-badge" class="pill">Network</span>
+                <div class="badge-group">
+                  <span id="live-status-pill" class="pill live-pill" title="Realtime SSE status">Connecting…</span>
+                  <span id="chain-badge" class="pill">Network</span>
+                </div>
               </div>
+              <div id="live-toast" class="live-toast hidden" role="status" aria-live="polite"></div>
               <div id="chain-balance" class="balance-num">0.00000000 BTC</div>
               <div id="chain-sub" class="muted">—</div>
+
+              <!-- Nano-only pending incoming block banner -->
+              <div id="xno-pocket-banner" class="pocket-banner hidden">
+                <div class="pocket-info">
+                  <strong>Pending incoming Nano</strong>
+                  <span id="xno-pocket-summary" class="muted">—</span>
+                </div>
+                <button id="xno-pocket-btn" class="btn-primary btn-sm" type="button">Receive Pending</button>
+                <div id="xno-pocket-msg" class="muted book-msg"></div>
+              </div>
 
               <div class="overview-meta">
                 <div class="meta-row">

@@ -72,11 +72,16 @@ export default async function handler(req, res) {
     const addrData = json?.data?.[address];
 
     if (mode === "history") {
-      const txs = (addrData?.transactions || []).slice(0, 10).map((txid) => ({
-        id: `${String(txid).slice(0, 12)}…`,
-        status: "Confirmed",
-        fee: "—",
-      }));
+      const txs = (addrData?.transactions || []).slice(0, 10).map((txid) => {
+        const fullId = String(txid);
+        return {
+          id: `${fullId.slice(0, 12)}…`,
+          fullId,
+          status: "Confirmed",
+          confirmed: true,
+          fee: "—",
+        };
+      });
       res.setHeader("Cache-Control", "s-maxage=30, stale-while-revalidate=60");
       return res.status(200).json({ history: txs, network: net });
     }

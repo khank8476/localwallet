@@ -137,11 +137,17 @@ export default async function handler(req, res) {
       });
       if (!r.ok) return res.status(200).json({ history: [] });
       const data = await r.json();
-      const history = (data?.result || []).map((tx) => ({
-        id: `${String(tx.transaction_id?.hash || "").slice(0, 12)}…`,
-        status: "Confirmed",
-        fee: tx.fee ? `${(Number(tx.fee) / 1e9).toFixed(5)} TON` : "—",
-      }));
+      const history = (data?.result || []).map((tx) => {
+        const fullId = String(tx.transaction_id?.hash || "");
+        return {
+          id: `${fullId.slice(0, 12)}…`,
+          fullId,
+          status: "Confirmed",
+          confirmed: true,
+          time: tx.utime ? new Date(tx.utime * 1000).toLocaleString() : "—",
+          fee: tx.fee ? `${(Number(tx.fee) / 1e9).toFixed(5)} TON` : "—",
+        };
+      });
       res.setHeader("Cache-Control", "s-maxage=15, stale-while-revalidate=30");
       return res.status(200).json({ history });
     } catch {

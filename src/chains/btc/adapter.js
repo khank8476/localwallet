@@ -76,11 +76,19 @@ export function createBtcAdapter(env) {
         );
         const funded = data?.chain_stats?.funded_txo_sum ?? 0;
         const spent = data?.chain_stats?.spent_txo_sum ?? 0;
-        const sats = Math.max(0, funded - spent);
+        const confirmedSats = Math.max(0, funded - spent);
+        const mempoolDelta =
+          (data?.mempool_stats?.funded_txo_sum ?? 0) -
+          (data?.mempool_stats?.spent_txo_sum ?? 0);
+        const totalSats = Math.max(0, confirmedSats + mempoolDelta);
+        const pendingNote =
+          mempoolDelta !== 0
+            ? ` · ${mempoolDelta > 0 ? "+" : ""}${mempoolDelta.toLocaleString()} sats pending`
+            : "";
         return {
-          balance: (sats / 1e8).toFixed(8),
+          balance: (totalSats / 1e8).toFixed(8),
           unit: cfg.symbol,
-          confirmed: `${sats.toLocaleString()} sats (${cfg.networkName})`,
+          confirmed: `${confirmedSats.toLocaleString()} sats confirmed${pendingNote} (${cfg.networkName})`,
           source: `Mempool ${cfg.networkName} proxy`,
         };
       } catch {
@@ -137,14 +145,36 @@ export function createBtcAdapter(env) {
         const txs = await fetchJson(
           `${cfg.proxyBase}&path=${encodeURIComponent(`/address/${address}/txs`)}`
         );
-        if (!Array.isArray(txs)) return [];
-        return txs.slice(0, 10).map((tx) => ({
-          id: String(tx.txid || "").slice(0, 12) + "…",
-          status: tx.status?.confirmed ? `Confirmed (#${tx.status.block_height})` : "Pending",
-          fee: typeof tx.fee === "number" ? `${tx.fee} sats` : "—",
-        }));
+        if (!Array.isArray(txs)) return null;
+        return txs.slice(0, 15).map((tx) => {
+          const received = (tx.vout || []).reduce(
+            (sum, out) => sum + (out?.scriptpubkey_address === address ? Number(out.value || 0) : 0),
+            0
+          );
+          const sent = (tx.vin || []).reduce(
+            (sum, inp) =>
+              sum + (inp?.prevout?.scriptpubkey_address === address ? Number(inp.prevout.value || 0) : 0),
+            0
+          );
+          const netSats = received - sent;
+          const confirmed = Boolean(tx.status?.confirmed);
+          const blockHeight = tx.status?.block_height;
+          const time = tx.status?.block_time
+            ? new Date(tx.status.block_time * 1000).toLocaleString()
+            : "Unconfirmed (in mempool)";
+          return {
+            id: `${String(tx.txid || "").slice(0, 10)}…${String(tx.txid || "").slice(-6)}`,
+            fullId: String(tx.txid || ""),
+            amount: `${netSats >= 0 ? "+" : ""}${(netSats / 1e8).toFixed(8)} ${cfg.symbol}`,
+            direction: netSats >= 0 ? "in" : "out",
+            status: confirmed ? `Confirmed (#${blockHeight})` : "Pending (mempool)",
+            confirmed,
+            time,
+            fee: typeof tx.fee === "number" ? `${tx.fee.toLocaleString()} sats` : "—",
+          };
+        });
       } catch {
-        return [];
+        return null; // Signal transient failure so UI keeps last good rows
       }
     },
   };

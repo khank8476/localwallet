@@ -12,6 +12,7 @@ import btcHandler from "./api/btc.js";
 import ethHandler from "./api/eth.js";
 import ltcHandler from "./api/ltc.js";
 import nonEvmHandler from "./api/non-evm.js";
+import streamHandler from "./api/stream.js";
 import tonHandler from "./api/ton.js";
 import utxoHandler from "./api/utxo.js";
 import xmrHandler from "./api/xmr.js";
@@ -84,6 +85,13 @@ function adaptResponse(nodeRes) {
 const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
   const urlPath = parsedUrl.pathname;
+
+  // Dedicated streaming route for Server-Sent Events (no response buffering)
+  if (urlPath === "/api/stream") {
+    const query = Object.fromEntries(parsedUrl.searchParams.entries());
+    req.query = query;
+    return streamHandler(req, res);
+  }
 
   // Route local /api/* calls to the exact same handlers deployed on Vercel
   if (API_ROUTES[urlPath]) {
