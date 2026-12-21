@@ -20,6 +20,35 @@ export function validateBtcSendAmount(sats, dustLimitSats = 546) {
 }
 
 /**
+ * Parses a decimal coin string (e.g. "0.001" BTC or LTC) into exact integer
+ * satoshis/litoshis using BigInt string math (zero floating-point rounding bugs).
+ * @param {string} amountStr
+ * @param {number} [dustLimitSats]
+ * @param {string} [symbol]
+ */
+export function parseCoinsToSats(amountStr, dustLimitSats = 546, symbol = "BTC") {
+  const clean = String(amountStr ?? "").trim();
+  if (!/^\d+(\.\d{1,8})?$/.test(clean)) {
+    throw new Error(`Enter a valid positive ${symbol} amount (up to 8 decimals).`);
+  }
+  const [whole, frac = ""] = clean.split(".");
+  const satsBig = BigInt(whole) * 100_000_000n + BigInt(frac.padEnd(8, "0"));
+  if (satsBig <= 0n) {
+    throw new Error(`Amount must be greater than zero ${symbol}.`);
+  }
+  if (satsBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error(`Amount exceeds safe ${symbol} range.`);
+  }
+  const sats = Number(satsBig);
+  if (sats < dustLimitSats) {
+    throw new Error(
+      `Amount is below ${symbol} dust limit (${(dustLimitSats / 1e8).toFixed(8)} ${symbol}).`
+    );
+  }
+  return sats;
+}
+
+/**
  * Validates a Bitcoin address and blocks accidental cross-network sends
  * (e.g. sending a `tb1q...` testnet address inside production mainnet).
  * @param {string} address

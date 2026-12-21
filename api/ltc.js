@@ -165,26 +165,15 @@ export default async function handler(req, res) {
         res.setHeader("Content-Type", "text/plain");
         return res.status(upstreamRes.status).send(text);
       }
-      if (net === "testnet") {
-        const headers = getSochainHeaders();
-        if (headers) {
-          const scRes = await fetch("https://sochain.com/api/v3/send_tx/LTCTEST", {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ tx_hex: hex }),
-          });
-          if (scRes.ok) {
-            const scJson = await scRes.json();
-            const txid = String(scJson?.data?.hash || "");
-            if (txid) {
-              res.setHeader("Content-Type", "text/plain");
-              return res.status(200).send(txid);
-            }
-          }
-        }
-      }
       const text = await upstreamRes.text();
       res.setHeader("Content-Type", "text/plain");
+      if (text.trim().startsWith("<")) {
+        return res
+          .status(upstreamRes.status)
+          .send(
+            `Upstream LTC ${net} broadcast node is unavailable (HTTP ${upstreamRes.status}).`
+          );
+      }
       return res.status(upstreamRes.status).send(text);
     } catch {
       return res.status(502).json({ error: "Upstream LTC node unreachable." });

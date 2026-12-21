@@ -20,8 +20,8 @@ export function getBtcConfig(env = detectEnvironment()) {
     dustLimitSats: 546,
     sendSubtitle: `Validates Bitcoin ${isProd ? "mainnet" : "testnet"} address & dust limit before signing locally.`,
     addressPlaceholder: isProd ? "bc1q..." : "tb1q...",
-    amountLabel: "Amount (sats)",
-    amountPlaceholder: "e.g. 50000",
+    amountLabel: `Amount (${isProd ? "BTC" : "tBTC"})`,
+    amountPlaceholder: "e.g. 0.0005",
     unitLabel: "sats",
   };
 }

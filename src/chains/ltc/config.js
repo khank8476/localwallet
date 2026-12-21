@@ -34,8 +34,8 @@ export function getLtcConfig(env = detectEnvironment()) {
     dustLimitSats: 546,
     sendSubtitle: `Validates Litecoin ${isProd ? "mainnet" : "testnet"} address & dust limit before signing locally.`,
     addressPlaceholder: isProd ? "ltc1q..." : "tltc1q...",
-    amountLabel: "Amount (litoshis)",
-    amountPlaceholder: "e.g. 100000",
+    amountLabel: `Amount (${isProd ? "LTC" : "tLTC"})`,
+    amountPlaceholder: "e.g. 0.001",
     unitLabel: "litoshis",
   };
 }

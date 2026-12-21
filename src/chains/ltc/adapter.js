@@ -109,7 +109,11 @@ export function createLtcAdapter(env) {
       });
       const text = await res.text();
       if (!res.ok) {
-        throw new Error(text || `Broadcast failed (HTTP ${res.status})`);
+        const clean = text.trim();
+        if (clean.startsWith("<")) {
+          throw new Error(`Broadcast failed (HTTP ${res.status}): Upstream node unavailable.`);
+        }
+        throw new Error(clean || `Broadcast failed (HTTP ${res.status})`);
       }
       return text.trim();
     },

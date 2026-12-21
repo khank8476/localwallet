@@ -1,4 +1,4 @@
-import { validateBtcAddress, validateBtcSendAmount } from "./chains/btc/adapter.js";
+import { parseCoinsToSats, validateBtcAddress, validateBtcSendAmount } from "./chains/btc/adapter.js";
 import { buildAndSignBtcTx } from "./chains/btc/tx.js";
 import { validateEthAddress } from "./chains/eth/keys.js";
 import { parseEthToWei } from "./chains/eth/tx.js";
@@ -1968,7 +1968,7 @@ function bindEvents() {
     }
 
     const to = $("send-to").value;
-    const rawAmount = Number($("send-amount").value);
+    const rawAmountStr = $("send-amount").value;
     $("send-broadcast-btn").disabled = true;
     out.textContent = "Fetching UTXOs and fee rate…";
     try {
@@ -1976,7 +1976,7 @@ function bindEvents() {
         chain.id === "btc"
           ? validateBtcAddress(to, chain.networkName)
           : validateLtcAddress(to, chain.networkName);
-      const amountInt = validateBtcSendAmount(rawAmount, chain.dustLimitSats);
+      const amountInt = parseCoinsToSats(rawAmountStr, chain.dustLimitSats, chain.symbol);
       const fromAddr = await chain.derivePreviewAddress(state.unlockedVault.mnemonic);
       const [utxos, fees] = await Promise.all([
         chain.fetchUtxos(fromAddr),
@@ -2009,9 +2009,9 @@ function bindEvents() {
         subtitle: `Signed locally (${chain.networkName}). Review before broadcasting.`,
         rows: [
           ["To", `${cleanAddr.slice(0, 12)}…${cleanAddr.slice(-8)}`],
-          ["Amount", `${amountInt.toLocaleString()} ${chain.unitLabel}`],
-          ["Fee", `${signed.feeSats.toLocaleString()} ${chain.unitLabel}`],
-          ["Change", `${signed.changeSats.toLocaleString()} ${chain.unitLabel}`],
+          ["Amount", `${(amountInt / 1e8).toFixed(8)} ${chain.symbol}`],
+          ["Fee", `${(signed.feeSats / 1e8).toFixed(8)} ${chain.symbol}`],
+          ["Change", `${(signed.changeSats / 1e8).toFixed(8)} ${chain.symbol}`],
           ["Network", chain.networkName],
         ],
       });
@@ -2025,8 +2025,8 @@ function bindEvents() {
         chain,
         txId: txid,
         idLabel: "TXID",
-        amount: `${amountInt.toLocaleString()} ${chain.unitLabel}`,
-        fee: `${signed.feeSats.toLocaleString()} ${chain.unitLabel}`,
+        amount: `${(amountInt / 1e8).toFixed(8)} ${chain.symbol}`,
+        fee: `${(signed.feeSats / 1e8).toFixed(8)} ${chain.symbol}`,
       });
     } catch (err) {
       out.textContent = `Send failed: ${err.message}`;
@@ -2046,11 +2046,11 @@ function bindEvents() {
     try {
       if (chain.id === "btc") {
         const cleanAddr = validateBtcAddress(to, chain.networkName);
-        const sats = validateBtcSendAmount(rawAmount, chain.dustLimitSats);
+        const sats = parseCoinsToSats($("send-amount").value, chain.dustLimitSats, chain.symbol);
         out.textContent =
           `Valid ${chain.networkName} destination\n` +
           `To: ${cleanAddr}\n` +
-          `Amount: ${sats.toLocaleString()} sats (${(sats / 1e8).toFixed(8)} ${chain.symbol})\n` +
+          `Amount: ${(sats / 1e8).toFixed(8)} ${chain.symbol} (${sats.toLocaleString()} sats)\n` +
           `Status: Ready for PSBT signing.`;
       } else if (chain.family === "evm") {
         const cleanAddr = validateEthAddress(to);
