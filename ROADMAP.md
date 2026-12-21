@@ -1,6 +1,6 @@
 # localwallet Roadmap
 
-> **Rule:** Keep honest status right here—never put developer notes on the user-facing website.
+Public status tracker for all 17 supported blockchains, testnet verification, and planned improvements.
 
 ---
 
@@ -24,13 +24,13 @@
 | **XLM** | ✅ | ✅ | — | ✅ | ✅ Live | `G...`, Horizon sequence fetch + canonical XDR `Payment` sign & broadcast. |
 | **XNO** | ✅ | ✅ | — | ✅ | ✅ Live | `nano_...`, Rainstorm frontier/PoW + Blake2b-512 Ed25519 state-block sign & publish. |
 | **TON** | ✅ | ✅ | ✅ Jetton | ✅ | ✅ Live | Canonical `wallet v4r2` `StateInit` addresses (`UQ...`/`0Q...`), official BoC SHA-256 verified (`feb5ff68…dabd5c0`), zero-dep BoC serializer + parser, auto-deploy `StateInit` on `seqno === 0`, `USDT` Jetton (`op 0x0f8a7ea5`), Toncenter balance/seqno/history & TonAPI Jetton lookup live. |
-| **XMR** | ✅ | ✅ Scanner | — | ✅ Scanner | ✅ Live (Stagenet) | Real `4...`/`5...` + encrypted Feather-style `8...`/`7...` subaddresses (`#0` hidden), spend/view key export, encrypted vault sync (`state.unlockedVault.xmrSync`), local **Restore-Height Scanner** + hybrid SSE, **real-time 10-block Locked vs Spendable breakdown**, `monero-oxide v0.1.0` + `monero-wallet v0.2.0` Rust WASM **`ClsagBulletproofPlus` RingCT signing verified live on stagenet** (`86ad7172…01dde`, fee `0.00005816 tXMR`), vintage confirm modal & `explorer-stage.xmr-tw.org` links. |
+| **XMR** | ✅ | ✅ Scanner | — | ✅ Scanner | ✅ Live (Stagenet) | Real `4...`/`5...` + encrypted Feather-style `8...`/`7...` subaddresses (`#0` hidden), spend/view key export, encrypted vault sync (`state.unlockedVault.xmrSync`), local **Restore-Height Scanner** + hybrid SSE, **real-time 10-block Locked vs Spendable breakdown**, `is_key_image_spent` reconciliation, `monero-oxide v0.1.0` + `monero-wallet v0.2.0` Rust WASM **`ClsagBulletproofPlus` RingCT signing verified live on stagenet**, vintage confirm modal & `explorer-stage.xmr-tw.org` links. |
 
 **Current Totals:** **17 / 17** live send+receive in UI · **17 / 17** live balance & history · **17 / 17** real address derivation, checksum validation & offline QR.
 
 ---
 
-## Live Staging / Testnet QA Tracker (1-by-1 User Testing)
+## Testnet Verification Status
 
 | Chain | Testnet Balance | Testnet Activity | SSE Live Update | Reason / Notes |
 | :--- | :---: | :---: | :---: | :--- |
@@ -50,7 +50,7 @@
 | **TRX (Nile/Shasta)** | ⏳ To test | ⏳ To test | ⏳ To test | Live TronGrid testnet balance, history & send wired. |
 | **XLM (Testnet)** | ⏳ To test | ⏳ To test | ⏳ To test | Live Horizon testnet balance, history & send wired (use Friendbot). |
 | **XNO (Nano)** | ✅ Tested | ✅ Tested | ✅ Tested | Balance, receivable Activity, local Blake2b-64 PoW **Receive Pending** (open & receive, 30s safety cap) & `nanexplorer.com` links verified live on mainnet. |
-| **XMR (Stagenet)** | ✅ Tested | ✅ Tested | ✅ Tip + Scan | **End-to-end receive & RingCT send verified live on stagenet!** Received on subaddress `#1` (`7...`), sent `0.01 tXMR` to `Subaddr #2` (`86ad71725fb261343947fb096d6b61b90e093d050e53a4ae411cb11362a01dde`, fee `0.000058160000 tXMR`), real-time 10-block Locked vs Spendable UI, encrypted vault sync, vintage confirm modal. |
+| **XMR (Stagenet)** | ✅ Tested | ✅ Tested | ✅ Tip + Scan | End-to-end receive on subaddress (`7...`), local RingCT send, real-time 10-block Locked vs Spendable UI, `is_key_image_spent` reconciliation, encrypted vault sync, and vintage confirm modal verified live on stagenet. |
 
 ---
 
@@ -69,7 +69,7 @@
 ## Remaining Work
 - [x] **XMR Rust WASM Toolchain & Core (`monero-oxide v0.1.0` + `monero-wallet v0.2.0`):** Compiled cleanly (`142 KB` `.wasm`, `wasm-opt = false`, `getrandom` `js` feature, zero-network, Web Crypto `rng_seed_hex` → `ChaCha20Rng`, `zeroize` key wiping, CSP `'wasm-unsafe-eval'`, `dist/assets/` bundling), `validate_address`, view-only `derive_address`, `selectRingDecoys` (`ring_size = 16`), and bounded `/api/xmr` RPC (`get_outs`, `get_transactions`, `get_block_headers_range`).
 - [x] **XMR End-to-End RingCT Emission (`xmr-wasm/src/lib.rs`):** Real `RctType::ClsagBulletproofPlus` `SignableTransaction::new(...).sign(&mut rng, &spend_scalar)` compiled cleanly (`0.79s`, zero errors/warnings) with Web Crypto `r_seed`, `OutputWithDecoys::read`, `Change::new`, `signed.hash()`, `signed.serialize()`, and `calculate_fee_from_weight()`.
-- [x] **XMR Stagenet Live Test (Step 3):** Compiled `.wasm` via `wasm-pack`, funded stagenet subaddress `#1`, scanned outputs locally, signed a real `ClsagBulletproofPlus` RingCT tx in-browser, and verified broadcast + confirmation (`86ad71725fb261343947fb096d6b61b90e093d050e53a4ae411cb11362a01dde`, fee `0.000058160000 tXMR`).
+- [x] **XMR Stagenet End-to-End Verification:** Built `.wasm` via `wasm-pack`, scanned real stagenet outputs locally, signed a `ClsagBulletproofPlus` RingCT transaction in-browser, verified broadcast/confirmation, and wired `is_key_image_spent` spent-output reconciliation.
 - [ ] **XMR Next Enhancements (Post-v1):**
   - **Can users just download & run?** Yes for all 16 non-XMR chains (`npm install --ignore-scripts && npm run dev`). For **Monero RingCT signing**, `src/chains/xmr/wasm/` is currently `.gitignore`d for clean source-only git hygiene — users either build `xmr-wasm/` once with Rust + `wasm-pack` (`~1s` incremental), or we can attach verified prebuilt `.wasm` binaries to GitHub Releases / a **Tauri desktop installer**.
   - Key-image spent detection during scan (`is_key_image_spent` so restored wallets immediately mark old spent outputs).

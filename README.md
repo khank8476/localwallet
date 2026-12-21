@@ -17,7 +17,9 @@ Your recovery phrase and private keys are encrypted in your browser with your PI
 
 **Totals:** **17 / 17** live send & receive · **17 / 17** live balance & history · **17 / 17** real address derivation, checksum validation & offline SVG QR.
 
-See [ROADMAP.md](./ROADMAP.md) for the full per-chain table and next milestones.
+See [ROADMAP.md](./ROADMAP.md) for the full per-chain table and next milestones, and [ARCHITECTURE.md](./ARCHITECTURE.md) for the security model.
+
+**Live demo:** https://localwallet.vercel.app/
 
 ## Key Features
 
