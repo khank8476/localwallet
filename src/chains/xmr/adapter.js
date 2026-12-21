@@ -4,7 +4,11 @@ import { getXmrConfig } from "./config.js";
 import { bip39SeedToXmrSeed32, deriveMoneroKeysFromSeed, deriveMoneroSubaddress } from "./keys.js";
 import { formatPiconero, buildSubaddressSpendPubMap, scanDecodedTransactions, validateRestoreHeight } from "./sync.js";
 import { prepareMoneroSignRequest, selectRingDecoys } from "./tx-prepare.js";
-import { signMoneroRingCtTx } from "./wasm-bridge.js";
+import {
+  computeXmrKeyImagesWasm,
+  ensureXmrWasmLoaded,
+  signMoneroRingCtTx,
+} from "./wasm-bridge.js";
 
 // Monero Base58 alphabet excludes 0, O, I, l
 const XMR_BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]+$/;
@@ -168,6 +172,88 @@ export function createXmrAdapter(env) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ method: "is_key_image_spent", key_images: keyImages }),
       });
+    },
+
+    /**
+     * Checks unspent-marked outputs against Monero daemon `is_key_image_spent`
+     * (0 = unspent, 1 = spent in block, 2 = spent in mempool).
+     * Private spend/view keys never leave the browser.
+     */
+    async reconcileSpentOutputs({ mnemonic, outputs = [] }) {
+      const candidates = (outputs || []).filter((o) => !o.spent && o.txHash);
+      if (candidates.length === 0) return outputs || [];
+
+      try {
+        await ensureXmrWasmLoaded();
+      } catch {
+        return outputs;
+      }
+
+      const missingHashes = [
+        ...new Set(candidates.filter((o) => !o.asHex).map((o) => o.txHash)),
+      ];
+      const rawTxByHash = new Map();
+      for (let i = 0; i < missingHashes.length; i += 25) {
+        const txData = await this.fetchTransactions(missingHashes.slice(i, i + 25));
+        for (const tx of txData?.txs || []) {
+          if (tx?.tx_hash && tx?.as_hex) rawTxByHash.set(tx.tx_hash, tx.as_hex);
+        }
+      }
+
+      const ready = candidates
+        .map((o) => ({ out: o, raw_tx_hex: String(o.asHex || rawTxByHash.get(o.txHash) || "") }))
+        .filter((x) => x.raw_tx_hex.length > 0);
+      if (ready.length === 0) return outputs;
+
+      const bip39Seed = await mnemonicToSeed(mnemonic);
+      const xmrSeed = bip39SeedToXmrSeed32(bip39Seed, cfg.derivationPath, cfg.networkName);
+      bip39Seed.fill(0);
+      const keys = deriveMoneroKeysFromSeed(xmrSeed, cfg.networkName);
+      xmrSeed.fill(0);
+      const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+
+      let keyImages = [];
+      try {
+        const res = computeXmrKeyImagesWasm({
+          spend_pub_hex: toHex(keys.spendPub),
+          spend_key_hex: toHex(keys.spendSec),
+          view_key_hex: toHex(keys.viewSec),
+          items: ready.map(({ out, raw_tx_hex }) => ({
+            raw_tx_hex,
+            output_index: Number(out.outputIndex),
+            global_output_index: Number(out.globalOutputIndex || 0),
+            block_height: Number(out.blockHeight || 0),
+          })),
+        });
+        keyImages = Array.isArray(res?.key_images) ? res.key_images : [];
+      } catch {
+        return outputs;
+      } finally {
+        keys.spendSec.fill(0);
+        keys.viewSec.fill(0);
+      }
+
+      if (keyImages.length !== ready.length) return outputs;
+
+      const spentKeySet = new Set();
+      for (let i = 0; i < keyImages.length; i += 64) {
+        const batch = keyImages.slice(i, i + 64);
+        const statusResp = await this.checkKeyImagesSpent(batch);
+        const statuses = Array.isArray(statusResp?.spent_status) ? statusResp.spent_status : [];
+        for (let j = 0; j < statuses.length; j++) {
+          if (Number(statuses[j]) !== 0) {
+            const { out } = ready[i + j];
+            spentKeySet.add(`${out.txHash}:${out.outputIndex}`);
+          }
+        }
+      }
+
+      if (spentKeySet.size === 0) return outputs;
+      return outputs.map((o) =>
+        spentKeySet.has(`${o.txHash}:${o.outputIndex}`)
+          ? { ...o, spent: true, keyImageSpent: true }
+          : o
+      );
     },
 
     /**

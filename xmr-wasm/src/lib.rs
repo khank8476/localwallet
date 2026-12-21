@@ -359,6 +359,133 @@ pub fn sign_ringct_tx(request_json: &str) -> Result<String, JsValue> {
         .map_err(|e| JsValue::from_str(&format!("Failed to serialize response: {e}")))
 }
 
+/// Computes canonical Monero key images `I = x * H_p(P)` using audited `monero-wallet v0.2.0`
+/// so the browser can check `is_key_image_spent` without ever exposing spend/view keys.
+#[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct KeyImageRequest {
+    #[zeroize(skip)]
+    pub spend_pub_hex: String,
+    pub spend_key_hex: String,
+    pub view_key_hex: String,
+    #[zeroize(skip)]
+    pub items: Vec<KeyImageInputItem>,
+}
+
+#[derive(Deserialize)]
+pub struct KeyImageInputItem {
+    pub raw_tx_hex: String,
+    pub output_index: usize,
+    #[serde(default)]
+    pub global_output_index: u64,
+    #[serde(default)]
+    pub block_height: usize,
+}
+
+#[derive(Serialize)]
+pub struct KeyImageResponse {
+    pub key_images: Vec<String>,
+}
+
+fn scan_wallet_output(
+    scanner: &mut Scanner,
+    raw_tx_hex: &str,
+    output_index: usize,
+    global_output_index: u64,
+    block_height: usize,
+    label: &str,
+) -> Result<monero_wallet::WalletOutput, JsValue> {
+    let tx_bytes = hex::decode(raw_tx_hex.trim())
+        .map_err(|_| JsValue::from_str(&format!("Invalid raw_tx_hex for {label}.")))?;
+    let tx = Transaction::<NotPruned>::read(&mut tx_bytes.as_slice())
+        .map_err(|e| JsValue::from_str(&format!("Failed to parse source tx for {label}: {e}")))?;
+    let tx_hash = tx.hash();
+    let pruned_tx: Transaction<Pruned> = Transaction::from(tx);
+
+    let dummy_miner_tx = Transaction::V1 {
+        prefix: TransactionPrefix {
+            additional_timelock: Timelock::None,
+            inputs: vec![Input::Gen(block_height)],
+            outputs: Vec::new(),
+            extra: Vec::new(),
+        },
+        signatures: Vec::new(),
+    };
+    let header = BlockHeader {
+        hardfork_version: 16,
+        hardfork_signal: 16,
+        timestamp: 0,
+        previous: [0u8; 32],
+        nonce: 0,
+    };
+    let block = Block::new(header, dummy_miner_tx, vec![tx_hash])
+        .ok_or_else(|| JsValue::from_str(&format!("Failed to build scan envelope for {label}.")))?;
+    let first_rct_index = global_output_index
+        .saturating_sub(u64::try_from(output_index).unwrap_or(0));
+    let scannable = ScannableBlock {
+        block,
+        transactions: vec![pruned_tx],
+        output_index_for_first_ringct_output: Some(first_rct_index),
+    };
+
+    let scanned = scanner
+        .scan(scannable)
+        .map_err(|e| JsValue::from_str(&format!("Scanner failed on {label}: {e:?}")))?
+        .ignore_additional_timelock();
+    let target_out_idx = u64::try_from(output_index).unwrap_or(u64::MAX);
+    scanned
+        .into_iter()
+        .find(|o| o.index_in_transaction() == target_out_idx)
+        .ok_or_else(|| {
+            JsValue::from_str(&format!(
+                "Output #{output_index} in source tx was not owned by this wallet."
+            ))
+        })
+}
+
+/// Computes hex-encoded 32-byte key images for one or more scanned outputs.
+#[wasm_bindgen]
+pub fn compute_key_images(request_json: &str) -> Result<String, JsValue> {
+    let req: KeyImageRequest = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid key image request JSON: {e}")))?;
+    let view_pair = build_view_pair(&req.spend_pub_hex, &req.view_key_hex)?;
+    let mut spend_bytes = decode_32_hex("spend_key_hex", &req.spend_key_hex)?;
+    let spend_scalar = Zeroizing::new(
+        Scalar::read(&mut spend_bytes.as_slice())
+            .map_err(|_| JsValue::from_str("Invalid private spend key scalar."))?,
+    );
+    spend_bytes.zeroize();
+
+    let mut scanner = Scanner::new(view_pair);
+    for minor in 1..=20u32 {
+        if let Some(sub) = SubaddressIndex::new(0, minor) {
+            scanner.register_subaddress(sub);
+        }
+    }
+
+    let mut key_images = Vec::with_capacity(req.items.len());
+    for (idx, item) in req.items.iter().enumerate() {
+        let wo = scan_wallet_output(
+            &mut scanner,
+            &item.raw_tx_hex,
+            item.output_index,
+            item.global_output_index,
+            item.block_height,
+            &format!("output #{idx}"),
+        )?;
+        let spend_s: curve25519_dalek::Scalar = (*spend_scalar).into();
+        let offset_s: curve25519_dalek::Scalar = wo.key_offset().into();
+        let priv_key = Zeroizing::new(spend_s + offset_s);
+        let hp: curve25519_dalek::EdwardsPoint =
+            Point::biased_hash(wo.key().compress().to_bytes()).into();
+        let ki = Point::from(*priv_key * hp).compress().to_bytes();
+        key_images.push(hex::encode(ki));
+    }
+
+    let resp = KeyImageResponse { key_images };
+    serde_json::to_string(&resp)
+        .map_err(|e| JsValue::from_str(&format!("Failed to serialize key images: {e}")))
+}
+
 /// Health check exported to `src/chains/xmr/wasm-bridge.js`.
 #[wasm_bindgen]
 pub fn wasm_version() -> String {

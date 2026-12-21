@@ -34,6 +34,16 @@ export async function ensureXmrWasmLoaded() {
     version: mod.wasm_version(),
     validateAddress: mod.validate_address,
     deriveAddress: mod.derive_address,
+    computeKeyImages:
+      typeof mod.compute_key_images === "function"
+        ? (params) => {
+            try {
+              return JSON.parse(mod.compute_key_images(JSON.stringify(params)));
+            } catch (err) {
+              throw new Error(err?.message || String(err));
+            }
+          }
+        : null,
     signRingCtTx: (params) => {
       try {
         return JSON.parse(mod.sign_ringct_tx(JSON.stringify(params)));
@@ -75,6 +85,16 @@ export function createWebCryptoRngSeedHex() {
   }
   bytes.fill(0);
   return hex;
+}
+
+/**
+ * Computes canonical Monero key images `I = x * H_p(P)` via WASM (keys never leave browser).
+ */
+export function computeXmrKeyImagesWasm(params) {
+  if (!loadedWasm || typeof loadedWasm.computeKeyImages !== "function") {
+    throw new Error("XMR WASM key image helper is not available (rebuild xmr-wasm).");
+  }
+  return loadedWasm.computeKeyImages(params);
 }
 
 export async function signMoneroRingCtTx(params) {

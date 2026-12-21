@@ -229,3 +229,26 @@ test("summarizeXmrBalances splits unlocked, locked (10-block), and spent outputs
   assert.equal(s.lockedOutputs.length, 2);
 });
 
+test("mergeXmrScanResults collapses legacy + new duplicate history entries and sorts newest first", () => {
+  const prev = {
+    outputs: [],
+    history: [
+      { id: "old1", fullId: "aa".repeat(32), direction: "in", amount: "+0.100000000000 tXMR", status: "Confirmed (#2276592) · Subaddr #1" },
+      { id: "old2", fullId: "bb".repeat(32), direction: "in", amount: "+0.010000000000 tXMR", status: "Confirmed (#2276627) · Subaddr #2" },
+    ],
+  };
+  const next = {
+    outputs: [],
+    history: [
+      { id: "new1", fullId: "aa".repeat(32), dedupeKey: `${"aa".repeat(32)}:in:0`, direction: "in", amount: "+0.100000000000 tXMR", status: "Confirmed (#2276592) · Subaddr #1" },
+      { id: "new2", fullId: "bb".repeat(32), dedupeKey: `${"bb".repeat(32)}:in:0`, direction: "in", amount: "+0.010000000000 tXMR", status: "Confirmed (#2276627) · Subaddr #2" },
+      { id: "new3", fullId: "bb".repeat(32), dedupeKey: `${"bb".repeat(32)}:in:1`, direction: "in", amount: "+0.199941840000 tXMR", status: "Confirmed (#2276627) · Primary #0" },
+    ],
+    scannedToHeight: 2276627,
+  };
+  const merged = mergeXmrScanResults(prev, next);
+  assert.equal(merged.history.length, 3);
+  assert.equal(merged.history[0].status.includes("#2276627"), true);
+  assert.equal(merged.history[2].status.includes("#2276592"), true);
+});
+

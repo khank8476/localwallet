@@ -20,6 +20,7 @@ getrandom = { version = "0.2", features = ["js"] }
 
 # Monero audited protocol crates (no_std / alloc compatible)
 # Verify latest versions on crates.io when running `cargo fetch` online:
+curve25519-dalek = { version = "4", default-features = false, features = ["zeroize"] }
 monero-oxide = { version = "0.1", default-features = false, features = ["std"] }
 monero-wallet = { version = "0.2", default-features = false, features = ["std"] }
 

@@ -1001,6 +1001,20 @@ function bindEvents() {
       lastXmrTipHeight = result.tipHeight;
       const prev = getXmrVaultState(state.unlockedVault);
       const merged = mergeXmrScanResults(prev, result);
+      try {
+        const reconciled = await chain.reconcileSpentOutputs({
+          mnemonic: state.unlockedVault.mnemonic,
+          outputs: merged.outputs,
+        });
+        if (reconciled !== merged.outputs) {
+          merged.outputs = reconciled;
+          const post = summarizeXmrBalances(reconciled, lastXmrTipHeight);
+          merged.balancePico = post.totalPico.toString();
+          merged.balanceXmr = post.totalXmr;
+        }
+      } catch {
+        // Non-fatal: falls back to local spent markers if key-image RPC is unavailable
+      }
       const updatedPayload = withUpdatedXmrVaultState(state.unlockedVault, merged);
       await persistUpdatedVault(updatedPayload);
       $("xmr-restore-height").value = merged.lastScannedHeight ? String(merged.lastScannedHeight) : "";

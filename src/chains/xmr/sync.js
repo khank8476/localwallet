@@ -390,15 +390,32 @@ export function mergeXmrScanResults(prev, next) {
   }
   const outputs = Array.from(byKey.values());
 
-  const histSeen = new Set();
-  const history = [];
+  // Collapse duplicate rows cleanly (including legacy entries saved before `dedupeKey` existed).
+  const byHistKey = new Map();
+  const seenTxAmt = new Set();
   for (const h of [...(next?.history || []), ...(prev?.history || [])]) {
-    const key = h.dedupeKey || `${h.fullId || h.id}:${h.direction || ""}:${h.amount || ""}`;
-    if (!h.fullId && !h.id) continue;
-    if (histSeen.has(key)) continue;
-    histSeen.add(key);
-    history.push(h);
+    const idKey = h.fullId || h.id;
+    if (!idKey) continue;
+    const txAmtKey = `${idKey}:${h.direction || ""}:${h.amount || ""}`;
+    const primaryKey = h.dedupeKey || txAmtKey;
+
+    if (byHistKey.has(primaryKey)) continue;
+    // If we already kept an entry with the same txHash+direction+amount (e.g. legacy vs new), skip duplicate.
+    if (seenTxAmt.has(txAmtKey)) continue;
+
+    byHistKey.set(primaryKey, h);
+    seenTxAmt.add(txAmtKey);
   }
+  const history = Array.from(byHistKey.values()).sort((a, b) => {
+    const heightOf = (entry) => {
+      const m = String(entry.status || "").match(/#(\d+)/);
+      return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+    };
+    const ha = heightOf(a);
+    const hb = heightOf(b);
+    if (ha !== hb) return hb - ha; // newest / pending first
+    return String(b.amount || "").localeCompare(String(a.amount || ""));
+  });
 
   // Only count UNSPENT outputs in the spendable balance.
   const totalPico = outputs
