@@ -1334,12 +1334,16 @@ function bindEvents() {
             });
 
         const assetLabel = token ? token.symbol : chain.symbol;
-        const ok = window.confirm(
-          `Broadcast ${chain.name} ${chain.networkName} ${assetLabel} transfer?\n\n` +
-            `To: ${cleanAddr}\n` +
-            `Amount: ${amountStr} ${assetLabel}\n` +
-            `Max gas fee: ${(Number(signed.maxFeeWei) / 1e18).toFixed(6)} ${chain.symbol}`
-        );
+        const ok = await showVintageConfirm({
+          title: `Confirm ${chain.name} Send`,
+          subtitle: `Signed locally (${chain.networkName}). Review before broadcasting.`,
+          rows: [
+            ["To", `${cleanAddr.slice(0, 10)}…${cleanAddr.slice(-8)}`],
+            ["Amount", `${amountStr} ${assetLabel}`],
+            ["Max Gas Fee", `${(Number(signed.maxFeeWei) / 1e18).toFixed(6)} ${chain.symbol}`],
+            ["Network", chain.networkName],
+          ],
+        });
         if (!ok) {
           out.textContent = "Cancelled — transaction was NOT broadcast.";
           return;
@@ -1385,11 +1389,15 @@ function bindEvents() {
               recentBlockhash,
             });
         const label = token ? `${token.symbol} (SPL)` : "SOL";
-        const ok = window.confirm(
-          `Broadcast Solana ${chain.networkName} ${label} transaction?\n\n` +
-            `To: ${cleanAddr}\n` +
-            `Amount: ${amountStr} ${label}`
-        );
+        const ok = await showVintageConfirm({
+          title: "Confirm Solana Send",
+          subtitle: `Signed locally (${chain.networkName}). Review before broadcasting.`,
+          rows: [
+            ["To", `${cleanAddr.slice(0, 10)}…${cleanAddr.slice(-8)}`],
+            ["Amount", `${amountStr} ${label}`],
+            ["Network", chain.networkName],
+          ],
+        });
         if (!ok) {
           out.textContent = "Cancelled — transaction was NOT broadcast.";
           return;
@@ -1424,12 +1432,16 @@ function bindEvents() {
           amountSats,
           feeRateSatVb: 1,
         });
-        const ok = window.confirm(
-          `Broadcast Bitcoin Cash ${chain.networkName} transaction?\n\n` +
-            `To: ${cleanAddr}\n` +
-            `Amount: ${(amountSats / 1e8).toFixed(8)} BCH\n` +
-            `Fee: ${signed.feeSats} sats`
-        );
+        const ok = await showVintageConfirm({
+          title: "Confirm Bitcoin Cash Send",
+          subtitle: `Signed locally (${chain.networkName}). Review before broadcasting.`,
+          rows: [
+            ["To", `${cleanAddr.slice(0, 14)}…${cleanAddr.slice(-8)}`],
+            ["Amount", `${(amountSats / 1e8).toFixed(8)} BCH`],
+            ["Fee", `${signed.feeSats} sats`],
+            ["Network", chain.networkName],
+          ],
+        });
         if (!ok) {
           out.textContent = "Cancelled — transaction was NOT broadcast.";
           return;
@@ -1483,9 +1495,15 @@ function bindEvents() {
         }
         const signedTx = await signTronTransaction(state.unlockedVault.mnemonic, unsignedTx);
         const label = token ? `${token.symbol} (TRC-20)` : "TRX";
-        const ok = window.confirm(
-          `Broadcast Tron ${chain.networkName} ${label} transaction?\n\nTo: ${cleanTo}\nAmount: ${amountStr} ${label}`
-        );
+        const ok = await showVintageConfirm({
+          title: "Confirm Tron Send",
+          subtitle: `Signed locally (${chain.networkName}). Review before broadcasting.`,
+          rows: [
+            ["To", `${cleanTo.slice(0, 10)}…${cleanTo.slice(-8)}`],
+            ["Amount", `${amountStr} ${label}`],
+            ["Network", chain.networkName],
+          ],
+        });
         if (!ok) {
           out.textContent = "Cancelled — transaction was NOT broadcast.";
           return;
@@ -1528,9 +1546,16 @@ function bindEvents() {
           sequence: seqData.sequence,
           networkName: chain.networkName,
         });
-        const ok = window.confirm(
-          `Broadcast Stellar ${chain.networkName} payment?\n\nTo: ${cleanTo}\nAmount: ${amountStr} XLM\nFee: 100 stroops`
-        );
+        const ok = await showVintageConfirm({
+          title: "Confirm Stellar Payment",
+          subtitle: `Signed locally (${chain.networkName}). Review before broadcasting.`,
+          rows: [
+            ["To", `${cleanTo.slice(0, 10)}…${cleanTo.slice(-8)}`],
+            ["Amount", `${amountStr} XLM`],
+            ["Fee", "100 stroops"],
+            ["Network", chain.networkName],
+          ],
+        });
         if (!ok) {
           out.textContent = "Cancelled — transaction was NOT broadcast.";
           return;
@@ -1577,9 +1602,16 @@ function bindEvents() {
           newBalanceRaw: currentRaw - sendRaw,
           linkAddress: cleanTo,
         });
-        const ok = window.confirm(
-          `Broadcast Nano send block?\n\nTo: ${cleanTo}\nAmount: ${amountStr} XNO\nFee: 0 XNO`
-        );
+        const ok = await showVintageConfirm({
+          title: "Confirm Nano Send",
+          subtitle: "Signed locally (zero fees). Review before broadcasting.",
+          rows: [
+            ["To", `${cleanTo.slice(0, 12)}…${cleanTo.slice(-8)}`],
+            ["Amount", `${amountStr} XNO`],
+            ["Fee", "0 XNO"],
+            ["Network", "mainnet"],
+          ],
+        });
         if (!ok) {
           out.textContent = "Cancelled — transaction was NOT broadcast.";
           return;
@@ -1645,12 +1677,16 @@ function bindEvents() {
         }
 
         const label = token ? `${token.symbol} (Jetton)` : "TON";
-        const ok = window.confirm(
-          `Broadcast TON ${chain.networkName} ${label} transfer?\n\n` +
-            `To: ${cleanTo}\n` +
-            `Amount: ${amountStr} ${label}\n` +
-            `Seqno: ${seqno}`
-        );
+        const ok = await showVintageConfirm({
+          title: "Confirm TON Send",
+          subtitle: `Signed locally (${chain.networkName}). Review before broadcasting.`,
+          rows: [
+            ["To", `${cleanTo.slice(0, 10)}…${cleanTo.slice(-8)}`],
+            ["Amount", `${amountStr} ${label}`],
+            ["Seqno", String(seqno)],
+            ["Network", chain.networkName],
+          ],
+        });
         if (!ok) {
           out.textContent = "Cancelled — transaction was NOT broadcast.";
           return;
@@ -1683,12 +1719,16 @@ function bindEvents() {
           amountSats,
           feeRateSatVb: chain.id === "doge" ? 10 : 2,
         });
-        const ok = window.confirm(
-          `Broadcast ${chain.name} ${chain.networkName} transaction?\n\n` +
-            `To: ${cleanAddr}\n` +
-            `Amount: ${(amountSats / 1e8).toFixed(8)} ${chain.symbol}\n` +
-            `Fee: ${(signed.feeSats / 1e8).toFixed(8)} ${chain.symbol}`
-        );
+        const ok = await showVintageConfirm({
+          title: `Confirm ${chain.name} Send`,
+          subtitle: `Signed locally (${chain.networkName}). Review before broadcasting.`,
+          rows: [
+            ["To", `${cleanAddr.slice(0, 10)}…${cleanAddr.slice(-8)}`],
+            ["Amount", `${(amountSats / 1e8).toFixed(8)} ${chain.symbol}`],
+            ["Fee", `${(signed.feeSats / 1e8).toFixed(8)} ${chain.symbol}`],
+            ["Network", chain.networkName],
+          ],
+        });
         if (!ok) {
           out.textContent = "Cancelled — transaction was NOT broadcast.";
           return;
@@ -1848,13 +1888,17 @@ function bindEvents() {
               feeRateSatVb: feeRate,
             });
 
-      const ok = window.confirm(
-        `Broadcast ${chain.name} ${chain.networkName} transaction?\n\n` +
-          `To: ${cleanAddr}\n` +
-          `Amount: ${amountInt.toLocaleString()} ${chain.unitLabel}\n` +
-          `Network fee: ${signed.feeSats.toLocaleString()} ${chain.unitLabel}\n` +
-          `Change: ${signed.changeSats.toLocaleString()} ${chain.unitLabel}`
-      );
+      const ok = await showVintageConfirm({
+        title: `Confirm ${chain.name} Send`,
+        subtitle: `Signed locally (${chain.networkName}). Review before broadcasting.`,
+        rows: [
+          ["To", `${cleanAddr.slice(0, 12)}…${cleanAddr.slice(-8)}`],
+          ["Amount", `${amountInt.toLocaleString()} ${chain.unitLabel}`],
+          ["Fee", `${signed.feeSats.toLocaleString()} ${chain.unitLabel}`],
+          ["Change", `${signed.changeSats.toLocaleString()} ${chain.unitLabel}`],
+          ["Network", chain.networkName],
+        ],
+      });
       if (!ok) {
         out.textContent = "Cancelled — transaction was NOT broadcast.";
         return;
