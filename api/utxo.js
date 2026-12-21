@@ -59,6 +59,44 @@ export default async function handler(req, res) {
     return res.status(200).json({ balance: "0.00000000", network: "testnet" });
   }
 
+const BLOCKCYPHER_SLUGS = {
+  doge: "doge",
+  dash: "dash",
+};
+
+async function fetchBlockcypherFallback(coin, address, mode) {
+  const bcSlug = BLOCKCYPHER_SLUGS[coin];
+  if (!bcSlug) return null;
+  const endpoint =
+    mode === "history"
+      ? `https://api.blockcypher.com/v1/${bcSlug}/main/addrs/${address}?limit=10`
+      : `https://api.blockcypher.com/v1/${bcSlug}/main/addrs/${address}/balance`;
+  const r = await fetch(endpoint, { headers: { Accept: "application/json" } });
+  if (!r.ok) return null;
+  const j = await r.json();
+  if (mode === "history") {
+    const refs = Array.isArray(j?.txrefs) ? j.txrefs : [];
+    const seen = new Set();
+    const history = [];
+    for (const ref of refs) {
+      const fullId = String(ref?.tx_hash || "");
+      if (!fullId || seen.has(fullId)) continue;
+      seen.add(fullId);
+      history.push({
+        id: `${fullId.slice(0, 12)}…`,
+        fullId,
+        status: ref.confirmations > 0 ? "Confirmed" : "Pending",
+        confirmed: ref.confirmations > 0,
+        fee: "—",
+      });
+      if (history.length >= 10) break;
+    }
+    return { history, network: "mainnet", source: "blockcypher" };
+  }
+  const rawSats = Number(j?.final_balance ?? j?.balance ?? 0);
+  return { balance: (rawSats / 1e8).toFixed(8), network: "mainnet", source: "blockcypher" };
+}
+
   const mode = String(req.query?.mode || "balance").toLowerCase();
   try {
     const upstreamRes = await fetch(
@@ -66,7 +104,16 @@ export default async function handler(req, res) {
       { headers: { Accept: "application/json" } }
     );
     if (!upstreamRes.ok) {
-      return res.status(upstreamRes.status).json({ error: "Upstream UTXO API error." });
+      if (mode === "balance" || mode === "history") {
+        const fb = await fetchBlockcypherFallback(coin, address, mode).catch(() => null);
+        if (fb) {
+          res.setHeader("Cache-Control", "s-maxage=60, stale-while-revalidate=120");
+          return res.status(200).json(fb);
+        }
+      }
+      return res
+        .status(upstreamRes.status)
+        .json({ error: `Upstream UTXO API error (HTTP ${upstreamRes.status}).` });
     }
     const json = await upstreamRes.json();
     const addrData = json?.data?.[address];
@@ -82,7 +129,7 @@ export default async function handler(req, res) {
           fee: "—",
         };
       });
-      res.setHeader("Cache-Control", "s-maxage=30, stale-while-revalidate=60");
+      res.setHeader("Cache-Control", "s-maxage=60, stale-while-revalidate=120");
       return res.status(200).json({ history: txs, network: net });
     }
 
@@ -109,9 +156,16 @@ export default async function handler(req, res) {
 
     const rawSats = addrData?.address?.balance ?? 0;
     const balance = (Number(rawSats) / 1e8).toFixed(8);
-    res.setHeader("Cache-Control", "s-maxage=30, stale-while-revalidate=60");
+    res.setHeader("Cache-Control", "s-maxage=60, stale-while-revalidate=120");
     return res.status(200).json({ balance, network: net });
   } catch {
+    if (mode === "balance" || mode === "history") {
+      const fb = await fetchBlockcypherFallback(coin, address, mode).catch(() => null);
+      if (fb) {
+        res.setHeader("Cache-Control", "s-maxage=60, stale-while-revalidate=120");
+        return res.status(200).json(fb);
+      }
+    }
     return res.status(502).json({ error: "Upstream UTXO API unreachable." });
   }
 }

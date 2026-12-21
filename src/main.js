@@ -730,6 +730,7 @@ async function renderActiveChain() {
     },
     async onUpdate(diff) {
       if (state.unlockedVault && state.activeChainId === chain.id && diff.isMempoolBlock && chain.scanBlocks) {
+        if (!diff.balanceChanged && !diff.newTx) return;
         // Hybrid XMR SSE: re-check lastScannedHeight through tip-1 to avoid propagation gaps
         const prev = getXmrVaultState(state.unlockedVault);
         const startHeight = prev.lastScannedHeight ? Math.max(0, prev.lastScannedHeight - 1) : null;

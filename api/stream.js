@@ -216,7 +216,7 @@ async function fetchChainSnapshot(chain, net, address) {
         balance: String(tipHeight), // Tracks chain tip height without touching view key
         txCount: 0,
         latestTxId: tipHeight ? `block-${tipHeight}` : null,
-        pendingCount: Number(infoRes.data?.result?.tx_pool_size || 0),
+        pendingCount: 0, // Do not trigger scans on unrelated global mempool noise
         ts: Date.now(),
       };
     }
