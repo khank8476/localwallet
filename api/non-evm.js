@@ -142,15 +142,71 @@ async function fetchHistory(coin, address, net) {
     });
     if (!r.ok) return [];
     const data = await r.json();
-    return (data?.result || []).map((tx) => {
+    const sigs = Array.isArray(data?.result) ? data.result : [];
+    if (sigs.length === 0) return [];
+
+    // Fetch exact SOL balance deltas & fees in small chunks of 2 to avoid public RPC 429s
+    const txDetails = new Map();
+    const topSigs = sigs.slice(0, 6);
+    for (let start = 0; start < topSigs.length; start += 2) {
+      const chunk = topSigs.slice(start, start + 2);
+      try {
+        const batch = chunk.map((tx, i) => ({
+          jsonrpc: "2.0",
+          id: i + 1,
+          method: "getTransaction",
+          params: [tx.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0 }],
+        }));
+        const batchRes = await fetch(solEndpoint(net), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(batch),
+        });
+        if (!batchRes.ok) continue;
+        const batchJson = await batchRes.json();
+        if (!Array.isArray(batchJson)) continue;
+        for (const entry of batchJson) {
+          const idx = Number(entry?.id) - 1;
+          const res = entry?.result;
+          if (idx >= 0 && idx < chunk.length && res?.meta) {
+            const keys = res?.transaction?.message?.accountKeys || [];
+            const acctIdx = keys.findIndex(
+              (k) => (typeof k === "string" ? k : k?.pubkey) === address
+            );
+            const pre = acctIdx >= 0 ? Number(res.meta.preBalances?.[acctIdx] ?? 0) : null;
+            const post = acctIdx >= 0 ? Number(res.meta.postBalances?.[acctIdx] ?? 0) : null;
+            txDetails.set(chunk[idx].signature, {
+              delta: pre !== null && post !== null ? post - pre : null,
+              feeLamports: Number(res.meta.fee ?? 0),
+            });
+          }
+        }
+      } catch {
+        // Non-fatal: continue with remaining chunks
+      }
+    }
+
+    return sigs.map((tx) => {
       const fullId = String(tx.signature || "");
+      const det = txDetails.get(fullId);
+      const hasDelta = det && det.delta !== null;
+      const isIn = hasDelta ? det.delta >= 0 : true;
+      const amount = hasDelta
+        ? `${isIn ? "+" : "-"}${(Math.abs(det.delta) / 1e9).toFixed(6)} SOL`
+        : "—";
+      const fee = det?.feeLamports
+        ? `${(det.feeLamports / 1e9).toFixed(6)} SOL`
+        : "—";
+      const statusRaw = tx.err ? "Failed" : String(tx.confirmationStatus || "Confirmed");
+      const status = statusRaw.charAt(0).toUpperCase() + statusRaw.slice(1);
       return {
         id: `${fullId.slice(0, 12)}…`,
         fullId,
-        status: tx.err ? "Failed" : tx.confirmationStatus || "Confirmed",
+        ...(hasDelta ? { direction: isIn ? "in" : "out", amount } : { amount: "—" }),
+        status,
         confirmed: !tx.err,
         time: tx.blockTime ? new Date(tx.blockTime * 1000).toLocaleString() : "—",
-        fee: tx.slot ? `Slot #${tx.slot}` : "—",
+        fee,
       };
     });
   }

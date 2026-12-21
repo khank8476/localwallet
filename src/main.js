@@ -138,6 +138,78 @@ function showVintageConfirm({
     cancelBtn.focus();
   });
 }
+
+/**
+ * Unified post-broadcast UX for all 17 blockchains:
+ * refreshes balance/activity FIRST, then renders a persistent confirmation banner
+ * with a clickable `https://` explorer link + subtle toast notification.
+ */
+async function showBroadcastSuccess(out, { chain, txId, idLabel = "TX Hash", amount = "", fee = "" }) {
+  await renderActiveChain();
+  out.textContent = "";
+  out.classList.remove("hidden");
+
+  const header = document.createElement("div");
+  header.textContent = `Broadcasted to ${chain.name} (${chain.networkName})!`;
+  out.append(header);
+
+  if (amount) {
+    const amtEl = document.createElement("div");
+    amtEl.textContent = `Amount: ${amount}`;
+    out.append(amtEl);
+  }
+  if (fee) {
+    const feeEl = document.createElement("div");
+    feeEl.textContent = `Fee: ${fee}`;
+    out.append(feeEl);
+  }
+
+  const idEl = document.createElement("div");
+  idEl.textContent = `${idLabel}: ${txId}`;
+  out.append(idEl);
+
+  const explorerUrl = getTxExplorerUrl(chain.id, chain.networkName, txId);
+  if (explorerUrl) {
+    const link = document.createElement("a");
+    link.href = explorerUrl;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.className = "activity-tx-link";
+    link.textContent = "View on Explorer ↗";
+    out.append(link);
+  }
+
+  const toast = $("live-toast");
+  if (toast) {
+    toast.textContent = `${chain.name} transaction broadcasted — pending confirmation.`;
+    toast.classList.remove("hidden");
+    setTimeout(() => toast.classList.add("hidden"), 6000);
+  }
+
+  // Trigger one quick follow-up refresh so fast chains (SOL, TON, XLM, XNO, L2s)
+  // reflect the new balance & activity right after confirmation without waiting 12s for SSE.
+  const sentChainId = chain.id;
+  if (sentChainId === "xmr") return;
+  setTimeout(async () => {
+    if (!state.unlockedVault || state.activeChainId !== sentChainId) return;
+    try {
+      const activeAddr = $("chain-address")?.textContent;
+      if (!activeAddr || activeAddr === "—") return;
+      const [freshBal, freshHist] = await Promise.all([
+        chain.fetchBalance(activeAddr),
+        chain.getHistory(activeAddr),
+      ]);
+      if (state.activeChainId !== sentChainId) return;
+      if (freshBal && !String(freshBal.confirmed || "").startsWith("Offline")) {
+        $("chain-balance").textContent = `${freshBal.balance} ${freshBal.unit}`;
+        $("chain-sub").textContent = freshBal.confirmed;
+      }
+      renderHistory(freshHist, chain.name, `${chain.id}:${activeAddr}`);
+    } catch {
+      // Non-fatal; SSE monitor will keep watching
+    }
+  }, 3000);
+}
 let seedHideTimer = null;
 let xmrSubaddrIndex = 1; // Privacy default: subaddress #1 (never primary #0)
 let xmrShowPrimary = false;
@@ -380,7 +452,13 @@ function renderHistory(items, chainName, cacheKey = "") {
     // Transient upstream failure — keep last known rows instead of blinking empty
     list = (cacheKey && historyCache.get(cacheKey)) || [];
   } else if (cacheKey) {
-    if (list.length > 0 || !historyCache.has(cacheKey)) {
+    const cached = historyCache.get(cacheKey);
+    if (list.length > 0) {
+      historyCache.set(cacheKey, list);
+    } else if (Array.isArray(cached) && cached.length > 0) {
+      // Never wipe previously loaded Activity on a transient empty upstream response
+      list = cached;
+    } else if (!historyCache.has(cacheKey)) {
       historyCache.set(cacheKey, list);
     }
   }
@@ -1350,8 +1428,12 @@ function bindEvents() {
           return;
         }
         const txHash = await chain.broadcastTx(signed.rawHex);
-        out.textContent = `Broadcasted!\nTX Hash: ${txHash}`;
-        await renderActiveChain();
+        await showBroadcastSuccess(out, {
+          chain,
+          txId: txHash,
+          idLabel: "TX Hash",
+          amount: `${amountStr} ${assetLabel}`,
+        });
       } catch (err) {
         out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
@@ -1404,8 +1486,12 @@ function bindEvents() {
           return;
         }
         const sig = await chain.broadcastTx(signed.txBase64);
-        out.textContent = `Broadcasted!\nSignature: ${sig}`;
-        await renderActiveChain();
+        await showBroadcastSuccess(out, {
+          chain,
+          txId: sig,
+          idLabel: "Signature",
+          amount: `${amountStr} ${label}`,
+        });
       } catch (err) {
         out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
@@ -1448,8 +1534,13 @@ function bindEvents() {
           return;
         }
         const txid = await chain.broadcastTx(signed.hex);
-        out.textContent = `Broadcasted!\nTXID: ${txid}`;
-        await renderActiveChain();
+        await showBroadcastSuccess(out, {
+          chain,
+          txId: txid,
+          idLabel: "TXID",
+          amount: `${(amountSats / 1e8).toFixed(8)} ${chain.symbol}`,
+          fee: `${(signed.feeSats / 1e8).toFixed(8)} ${chain.symbol}`,
+        });
       } catch (err) {
         out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
@@ -1516,8 +1607,12 @@ function bindEvents() {
         });
         const bData = await bRes.json();
         if (!bRes.ok || !bData?.result) throw new Error(bData?.message || "Tron broadcast failed.");
-        out.textContent = `Broadcasted!\nTXID: ${signedTx.txID}`;
-        await renderActiveChain();
+        await showBroadcastSuccess(out, {
+          chain,
+          txId: signedTx.txID,
+          idLabel: "TXID",
+          amount: `${amountStr} ${label}`,
+        });
       } catch (err) {
         out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
@@ -1568,8 +1663,13 @@ function bindEvents() {
         });
         const bData = await bRes.json();
         if (!bRes.ok || bData?.status >= 400) throw new Error(bData?.title || "Horizon broadcast failed.");
-        out.textContent = `Broadcasted!\nHash: ${bData?.hash || signed.txHash}`;
-        await renderActiveChain();
+        await showBroadcastSuccess(out, {
+          chain,
+          txId: bData?.hash || signed.txHash,
+          idLabel: "Hash",
+          amount: `${amountStr} XLM`,
+          fee: "100 stroops",
+        });
       } catch (err) {
         out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
@@ -1624,8 +1724,13 @@ function bindEvents() {
         });
         const bData = await bRes.json();
         if (!bRes.ok || bData?.error) throw new Error(bData?.error || "Nano publish failed.");
-        out.textContent = `Broadcasted!\nHash: ${bData?.hash || signed.hash}`;
-        await renderActiveChain();
+        await showBroadcastSuccess(out, {
+          chain,
+          txId: bData?.hash || signed.hash,
+          idLabel: "Hash",
+          amount: `${amountStr} XNO`,
+          fee: "0 XNO",
+        });
       } catch (err) {
         out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
@@ -1693,8 +1798,12 @@ function bindEvents() {
           return;
         }
         const txHash = await chain.broadcastBoc(signed.bocBase64);
-        out.textContent = `Broadcasted!\nHash: ${txHash}`;
-        await renderActiveChain();
+        await showBroadcastSuccess(out, {
+          chain,
+          txId: txHash,
+          idLabel: "Hash",
+          amount: `${amountStr} ${label}`,
+        });
       } catch (err) {
         out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
@@ -1735,8 +1844,13 @@ function bindEvents() {
           return;
         }
         const txid = await chain.broadcastTx(signed.hex);
-        out.textContent = `Broadcasted!\nTXID: ${txid}`;
-        await renderActiveChain();
+        await showBroadcastSuccess(out, {
+          chain,
+          txId: txid,
+          idLabel: "TXID",
+          amount: `${(amountSats / 1e8).toFixed(8)} ${chain.symbol}`,
+          fee: `${(signed.feeSats / 1e8).toFixed(8)} ${chain.symbol}`,
+        });
       } catch (err) {
         out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
@@ -1832,12 +1946,13 @@ function bindEvents() {
           }
         );
         await persistUpdatedVault(withUpdatedXmrVaultState(state.unlockedVault, mergedOut));
-        await renderActiveChain();
-        out.classList.remove("hidden");
-        out.textContent =
-          `Broadcasted to Monero ${chain.networkName}!\n` +
-          `TX Hash: ${signed.tx_hash}\n` +
-          `Fee: ${formatPiconero(signed.fee_piconero)} ${chain.symbol}`;
+        await showBroadcastSuccess(out, {
+          chain,
+          txId: signed.tx_hash,
+          idLabel: "TX Hash",
+          amount: `${amountStr} ${chain.symbol}`,
+          fee: `${formatPiconero(signed.fee_piconero)} ${chain.symbol}`,
+        });
       } catch (err) {
         out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
@@ -1906,8 +2021,13 @@ function bindEvents() {
       }
 
       const txid = await chain.broadcastTx(signed.hex);
-      out.textContent = `Broadcasted!\nTXID: ${txid}\nFee: ${signed.feeSats.toLocaleString()} ${chain.unitLabel}`;
-      await renderActiveChain();
+      await showBroadcastSuccess(out, {
+        chain,
+        txId: txid,
+        idLabel: "TXID",
+        amount: `${amountInt.toLocaleString()} ${chain.unitLabel}`,
+        fee: `${signed.feeSats.toLocaleString()} ${chain.unitLabel}`,
+      });
     } catch (err) {
       out.textContent = `Send failed: ${err.message}`;
     } finally {
