@@ -17,7 +17,7 @@ export function getTxExplorerUrl(chainId, networkName, txId) {
     case "ltc":
       return isMain
         ? `https://litecoinspace.org/tx/${enc}`
-        : `https://litecoinspace.org/testnet/tx/${enc}`;
+        : `https://sochain.com/tx/LTCTEST/${enc}`;
     case "eth":
       return isMain
         ? `https://eth.blockscout.com/tx/${enc}`

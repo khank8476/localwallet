@@ -21,6 +21,15 @@ import swapHandler from "./api/swap.js";
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "dist");
 const PORT = Number(process.env.PORT || 3000);
 
+// Load optional gitignored .env.local for local dev (never committed to git)
+const envLocalPath = path.join(path.dirname(fileURLToPath(import.meta.url)), ".env.local");
+if (fs.existsSync(envLocalPath)) {
+  for (const line of fs.readFileSync(envLocalPath, "utf8").split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.+?)\s*$/);
+    if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, "");
+  }
+}
+
 const API_ROUTES = {
   "/api/btc": btcHandler,
   "/api/eth": ethHandler,

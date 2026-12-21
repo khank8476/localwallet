@@ -33,7 +33,30 @@ const ALLOWED_CHAINS = new Set([
 ]);
 
 const ADDR_RE = /^[A-Za-z0-9:_-]{20,120}$/;
-const POLL_INTERVAL_MS = 12_000;
+const DEFAULT_POLL_MS = 30_000;
+const CHAIN_POLL_MS = {
+  // Fast finality / L2 / instant chains
+  sol: 15_000,
+  xno: 15_000,
+  ton: 15_000,
+  xlm: 15_000,
+  trx: 15_000,
+  base: 15_000,
+  arbitrum: 15_000,
+  optimism: 15_000,
+  polygon: 15_000,
+  gnosis: 15_000,
+  // Ethereum L1 (~12s block time)
+  eth: 20_000,
+  // Medium block-time UTXO & Monero (1–2.5m blocks)
+  doge: 60_000,
+  dash: 60_000,
+  ltc: 60_000,
+  xmr: 60_000,
+  // Slow block-time UTXO (~10m blocks; still catches mempool quickly)
+  btc: 120_000,
+  bch: 120_000,
+};
 const RETRY_MS = 3_000;
 const MAX_STREAM_MS = 50_000;
 const IS_SERVERLESS = Boolean(process.env.VERCEL);
@@ -257,8 +280,9 @@ export default async function handler(req, res) {
   res.setHeader("X-Accel-Buffering", "no");
   if (typeof res.flushHeaders === "function") res.flushHeaders();
 
+  const pollMs = CHAIN_POLL_MS[chain] || DEFAULT_POLL_MS;
   res.write(`retry: ${RETRY_MS}\n\n`);
-  writeSse(res, "ready", { chain, net, status: "live", pollMs: POLL_INTERVAL_MS });
+  writeSse(res, "ready", { chain, net, status: "live", pollMs });
 
   if (oneshot) {
     res.end();
@@ -287,7 +311,7 @@ export default async function handler(req, res) {
 
   await tick();
 
-  const intervalId = setInterval(tick, POLL_INTERVAL_MS);
+  const intervalId = setInterval(tick, pollMs);
   const maxTimer = IS_SERVERLESS
     ? setTimeout(() => {
         if (!closed) {
