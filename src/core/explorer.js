@@ -85,7 +85,7 @@ export function getTxExplorerUrl(chainId, networkName, txId) {
     case "xmr":
       return isMain
         ? `https://xmrchain.net/tx/${enc}`
-        : `https://stagenet.xmrchain.net/tx/${enc}`;
+        : `https://explorer-stage.xmr-tw.org/tx/${enc}`;
     default:
       return null;
   }

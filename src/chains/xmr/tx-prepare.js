@@ -28,8 +28,14 @@ function randomUint32() {
   return buf[0];
 }
 
+function randomFloat01() {
+  return randomUint32() / 0x100000000;
+}
+
 /**
  * Selects a sorted, duplicate-free Monero decoy ring containing `realOutputIndex`.
+ * Uses a tip-skewed distribution (median in top ~6% of chain outputs) so the ring
+ * resembles real Monero spends and passes `monerod` `tx_sanity_check`.
  * Uses Web Crypto randomness.
  */
 export function selectRingDecoys(
@@ -47,10 +53,27 @@ export function selectRingDecoys(
     throw new Error("Real output index exceeds total chain outputs.");
   }
 
+  // Avoid picking outputs near the tip that may still be inside the 10-block lock window.
+  const upperBound =
+    totalOutputs > 200 ? Math.max(realOutputIndex, totalOutputs - 120) : totalOutputs - 1;
+  const span = upperBound + 1;
+
   const chosen = new Set([realOutputIndex]);
+  let attempts = 0;
   while (chosen.size < ringSize) {
-    const candidate = randomUint32() % totalOutputs;
-    chosen.add(candidate);
+    attempts += 1;
+    let candidate;
+    if (attempts < ringSize * 20) {
+      // Tip-skewed age offset (u^4 keeps median ring member in the top ~6% of outputs).
+      const u = randomFloat01();
+      const offset = Math.floor(span * Math.pow(u, 4));
+      candidate = upperBound - offset;
+    } else {
+      candidate = randomUint32() % span;
+    }
+    if (candidate >= 0 && candidate < totalOutputs) {
+      chosen.add(candidate);
+    }
   }
   return Array.from(chosen).sort((a, b) => a - b);
 }
@@ -66,6 +89,7 @@ export function prepareMoneroSignRequest({
   destination,
   amountStr,
   feePerByte = 20000,
+  latestHeight = 0,
   inputs = [],
 }) {
   const amountPico = parseXmrToPiconero(amountStr);
@@ -80,6 +104,7 @@ export function prepareMoneroSignRequest({
     destination: String(destination ?? "").trim(),
     amount_piconero: amountPico.toString(),
     fee_per_byte: Number(feePerByte) || 20000,
+    latest_height: Number(latestHeight) || 0,
     inputs_json: JSON.stringify(inputs),
   };
 }

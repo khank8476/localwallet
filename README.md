@@ -13,9 +13,9 @@ Your recovery phrase and private keys are encrypted in your browser with your PI
 | **EVM (EIP-1559)** | **Ethereum (ETH)**, **Base**, **Arbitrum**, **Optimism**, **Polygon (POL)**, **Gnosis (xDAI)** | **ERC-20** (`USDC`, `USDT`, `DAI`) | Receive, QR, balance, fees, history, live send |
 | **Non-EVM** | **Solana (SOL)**, **Tron (TRX)**, **Stellar (XLM)**, **Nano (XNO)** | **SPL** (`USDC`, `USDT`), **TRC-20** (`USDT`, `USDC`) | Receive, QR, balance, history, live send |
 | **TON** | **The Open Network (TON)** (`wallet v4r2`, canonical `StateInit`) | **Jetton** (`USDT`) | Receive, QR, balance, seqno, history, auto-deploy live send |
-| **Privacy** | **Monero (XMR)** | — | Real addresses & encrypted subaddresses (`#0` hidden), offline QR, Feather-compatible key export, `monero-oxide` / `monero-wallet` WASM core (`142 KB`), decoy-ring prep (`ring_size = 16`), bounded `/api/xmr` RPC (stagenet RingCT emission in progress) |
+| **Privacy** | **Monero (XMR)** | — | Real addresses & encrypted subaddresses (`#0` hidden), offline QR, encrypted local scanner + real-time 10-block Locked/Spendable breakdown, `monero-oxide` / `monero-wallet` Rust WASM **`ClsagBulletproofPlus` RingCT send verified live on stagenet** |
 
-**Totals:** **16 / 17** live send & receive · **16 / 17** live balance & history · **17 / 17** real address derivation, checksum validation & offline SVG QR.
+**Totals:** **17 / 17** live send & receive · **17 / 17** live balance & history · **17 / 17** real address derivation, checksum validation & offline SVG QR.
 
 See [ROADMAP.md](./ROADMAP.md) for the full per-chain table and next milestones.
 
@@ -41,9 +41,11 @@ Open `http://localhost:3000` for **staging/testnet**, or `http://localhost:3000/
 ## Useful Commands
 
 ```bash
-npm test       # Run all 98 unit & security tests
+npm test       # Run all 111 unit & security tests
 npm run build  # Bundle the static app into dist/app.js
 ```
+
+> **Monero RingCT WASM:** `src/chains/xmr/wasm/` is gitignored so the repository stays pure source code. To enable local Monero RingCT signing, install Rust + `wasm-pack` and run `wasm-pack build --target web --release --out-dir ../src/chains/xmr/wasm` inside `xmr-wasm/`. All other 16 chains work immediately with just Node.js 22+.
 
 ## Good to Know
 

@@ -6,13 +6,53 @@
  * - Never logs request metadata or accepts private/view keys.
  */
 const UPSTREAMS = {
-  mainnet: process.env.XMR_NODE_URL || "http://node.sethforprivacy.com:18089",
-  stagenet: process.env.XMR_STAGENET_URL || "http://stagenet.community.rino.io:38081",
+  mainnet: [
+    process.env.XMR_NODE_URL,
+    "https://node.sethforprivacy.com:443",
+    "http://node.sethforprivacy.com:18089",
+    "https://nodes.hashvault.pro:18081",
+  ].filter(Boolean),
+  stagenet: [
+    process.env.XMR_STAGENET_URL,
+    "https://xmr.nodely.dev:38089",
+    "http://xmr.nodely.dev:38081",
+    "http://xmr-lux.boldsuck.org:38081",
+    "http://stagenet.community.rino.io:38081",
+  ].filter(Boolean),
 };
+
+async function fetchWithFailover(bases, path, payload) {
+  let lastError = null;
+  for (const base of bases) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    try {
+      const r = await fetch(`${base}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+      });
+      if (r.ok) {
+        const text = await r.text();
+        clearTimeout(timer);
+        return { ok: true, status: r.status, text };
+      }
+      lastError = new Error(`HTTP ${r.status}`);
+    } catch (err) {
+      lastError = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { ok: false, error: lastError };
+}
+
 const ALLOWED_JSON_RPC = new Set([
   "get_info",
   "get_fee_estimate",
   "get_block_headers_range",
+  "get_block",
 ]);
 const HEX_TX_RE = /^[0-9a-fA-F]{200,400000}$/;
 const HEX_HASH_RE = /^[0-9a-fA-F]{64}$/;
@@ -23,8 +63,8 @@ export default async function handler(req, res) {
   }
 
   const net = String(req.query?.net || "mainnet");
-  const upstream = UPSTREAMS[net];
-  if (!upstream) {
+  const upstreams = UPSTREAMS[net];
+  if (!upstreams || upstreams.length === 0) {
     return res.status(400).json({ error: "Disallowed Monero network." });
   }
 
@@ -36,18 +76,12 @@ export default async function handler(req, res) {
     if (!HEX_TX_RE.test(txHex)) {
       return res.status(400).json({ error: "Invalid Monero raw transaction hex." });
     }
-    try {
-      const upstreamRes = await fetch(`${upstream}/send_raw_transaction`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tx_as_hex: txHex }),
-      });
-      const text = await upstreamRes.text();
-      res.setHeader("Content-Type", "application/json");
-      return res.status(upstreamRes.status).send(text);
-    } catch {
-      return res.status(502).json({ error: "Upstream Monero node unreachable." });
+    const result = await fetchWithFailover(upstreams, "/send_raw_transaction", { tx_as_hex: txHex });
+    if (!result.ok) {
+      return res.status(502).json({ error: "Upstream Monero nodes unreachable." });
     }
+    res.setHeader("Content-Type", "application/json");
+    return res.status(result.status).send(result.text);
   }
 
   // Strictly bounded decoy output fetch for RingCT ring selection
@@ -65,18 +99,15 @@ export default async function handler(req, res) {
       }
       cleanOutputs.push({ amount: 0, index });
     }
-    try {
-      const upstreamRes = await fetch(`${upstream}/get_outs`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ outputs: cleanOutputs, get_txid: true }),
-      });
-      const text = await upstreamRes.text();
-      res.setHeader("Content-Type", "application/json");
-      return res.status(upstreamRes.status).send(text);
-    } catch {
-      return res.status(502).json({ error: "Upstream Monero node unreachable." });
+    const result = await fetchWithFailover(upstreams, "/get_outs", {
+      outputs: cleanOutputs,
+      get_txid: true,
+    });
+    if (!result.ok) {
+      return res.status(502).json({ error: "Upstream Monero nodes unreachable." });
     }
+    res.setHeader("Content-Type", "application/json");
+    return res.status(result.status).send(result.text);
   }
 
   // Strictly bounded transaction fetch by 64-hex hash
@@ -90,18 +121,36 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: "Invalid Monero transaction hash." });
       }
     }
-    try {
-      const upstreamRes = await fetch(`${upstream}/get_transactions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ txs_hashes: hashes, decode_as_json: true }),
-      });
-      const text = await upstreamRes.text();
-      res.setHeader("Content-Type", "application/json");
-      return res.status(upstreamRes.status).send(text);
-    } catch {
-      return res.status(502).json({ error: "Upstream Monero node unreachable." });
+    const result = await fetchWithFailover(upstreams, "/get_transactions", {
+      txs_hashes: hashes,
+      decode_as_json: true,
+    });
+    if (!result.ok) {
+      return res.status(502).json({ error: "Upstream Monero nodes unreachable." });
     }
+    res.setHeader("Content-Type", "application/json");
+    return res.status(result.status).send(result.text);
+  }
+
+  // Strictly bounded key-image spent status check (never reveals private/view keys)
+  if (body.method === "is_key_image_spent") {
+    const images = Array.isArray(body.key_images) ? body.key_images : null;
+    if (!images || images.length === 0 || images.length > 64) {
+      return res.status(400).json({ error: "key_images must be an array of 1..64 hashes." });
+    }
+    for (const img of images) {
+      if (typeof img !== "string" || !HEX_HASH_RE.test(img)) {
+        return res.status(400).json({ error: "Invalid Monero key image hex." });
+      }
+    }
+    const result = await fetchWithFailover(upstreams, "/is_key_image_spent", {
+      key_images: images,
+    });
+    if (!result.ok) {
+      return res.status(502).json({ error: "Upstream Monero nodes unreachable." });
+    }
+    res.setHeader("Content-Type", "application/json");
+    return res.status(result.status).send(result.text);
   }
 
   if (!ALLOWED_JSON_RPC.has(body.method)) {
@@ -109,6 +158,13 @@ export default async function handler(req, res) {
   }
 
   const rpcPayload = { jsonrpc: "2.0", id: "0", method: body.method };
+  if (body.method === "get_block") {
+    const height = Number(body.params?.height);
+    if (!Number.isSafeInteger(height) || height < 0) {
+      return res.status(400).json({ error: "Invalid Monero block height." });
+    }
+    rpcPayload.params = { height };
+  }
   if (body.method === "get_block_headers_range") {
     const start = Number(body.params?.start_height);
     const end = Number(body.params?.end_height);
@@ -124,17 +180,11 @@ export default async function handler(req, res) {
     rpcPayload.params = { start_height: start, end_height: end };
   }
 
-  try {
-    const upstreamRes = await fetch(`${upstream}/json_rpc`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(rpcPayload),
-    });
-    const text = await upstreamRes.text();
-    res.setHeader("Cache-Control", "s-maxage=10, stale-while-revalidate=20");
-    res.setHeader("Content-Type", "application/json");
-    return res.status(upstreamRes.status).send(text);
-  } catch {
-    return res.status(502).json({ error: "Upstream Monero node unreachable." });
+  const result = await fetchWithFailover(upstreams, "/json_rpc", rpcPayload);
+  if (!result.ok) {
+    return res.status(502).json({ error: "Upstream Monero nodes unreachable." });
   }
+  res.setHeader("Cache-Control", "s-maxage=10, stale-while-revalidate=20");
+  res.setHeader("Content-Type", "application/json");
+  return res.status(result.status).send(result.text);
 }

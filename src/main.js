@@ -16,6 +16,16 @@ import { generateNanoWork } from "./chains/non-evm/xno-pow.js";
 import { validateTonAddress } from "./chains/ton/ton.js";
 import { validateXmrAddress } from "./chains/xmr/adapter.js";
 import { getXmrConfig } from "./chains/xmr/config.js";
+import {
+  formatPiconero,
+  getXmrVaultState,
+  mergeXmrScanResults,
+  migrateAndScrubPlaintextXmrStorage,
+  summarizeXmrBalances,
+  withUpdatedXmrVaultState,
+} from "./chains/xmr/sync.js";
+import { parseXmrToPiconero } from "./chains/xmr/tx-prepare.js";
+import { ensureXmrWasmLoaded } from "./chains/xmr/wasm-bridge.js";
 import { bip39SeedToXmrSeed32, deriveMoneroKeysFromSeed } from "./chains/xmr/keys.js";
 import {
   createNextSubaddress,
@@ -64,10 +74,92 @@ import {
 } from "./core/vault.js";
 
 const $ = (id) => document.getElementById(id);
+
+/**
+ * Vintage parchment confirmation modal replacing browser `window.confirm()`.
+ * Escapes all values safely via `textContent`.
+ */
+function showVintageConfirm({
+  title = "Confirm Transaction",
+  subtitle = "",
+  rows = [],
+  confirmLabel = "Broadcast",
+  cancelLabel = "Cancel",
+} = {}) {
+  const modal = $("confirm-modal");
+  if (!modal) {
+    return Promise.resolve(
+      window.confirm(`${title}\n\n${subtitle}\n${rows.map(([k, v]) => `${k}: ${v}`).join("\n")}`)
+    );
+  }
+  $("confirm-title").textContent = title;
+  $("confirm-subtitle").textContent = subtitle;
+  const list = $("confirm-rows");
+  list.textContent = "";
+  for (const [label, value] of rows) {
+    const row = document.createElement("div");
+    row.className = "detail-row";
+    const k = document.createElement("span");
+    k.className = "muted";
+    k.textContent = label;
+    const v = document.createElement("span");
+    v.className = "mono";
+    v.textContent = value;
+    row.append(k, v);
+    list.append(row);
+  }
+  const okBtn = $("confirm-ok-btn");
+  const cancelBtn = $("confirm-cancel-btn");
+  okBtn.textContent = confirmLabel;
+  cancelBtn.textContent = cancelLabel;
+  modal.classList.remove("hidden");
+
+  return new Promise((resolve) => {
+    const cleanup = (result) => {
+      modal.classList.add("hidden");
+      okBtn.removeEventListener("click", onOk);
+      cancelBtn.removeEventListener("click", onCancel);
+      modal.removeEventListener("click", onBackdrop);
+      document.removeEventListener("keydown", onKey);
+      resolve(result);
+    };
+    const onOk = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    const onBackdrop = (e) => {
+      if (e.target === modal) cleanup(false);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") cleanup(false);
+    };
+    okBtn.addEventListener("click", onOk);
+    cancelBtn.addEventListener("click", onCancel);
+    modal.addEventListener("click", onBackdrop);
+    document.addEventListener("keydown", onKey);
+    cancelBtn.focus();
+  });
+}
 let seedHideTimer = null;
 let xmrSubaddrIndex = 1; // Privacy default: subaddress #1 (never primary #0)
 let xmrShowPrimary = false;
+let lastXmrTipHeight = 0;
 const historyCache = new Map(); // Prevents Activity list blinking on transient API glitches
+
+function updateXmrScanControls() {
+  const input = $("xmr-restore-height");
+  const countSel = $("xmr-scan-count");
+  const btn = $("xmr-scan-btn");
+  if (!input || !countSel || !btn) return;
+  const raw = input.value.trim();
+  const hasHeight = raw !== "" && raw !== "0";
+  // Only show "Last N blocks" dropdown when Restore Height is empty
+  countSel.classList.toggle("hidden", hasHeight);
+  if (hasHeight && lastXmrTipHeight > 0) {
+    const val = Number(raw);
+    btn.disabled = Number.isFinite(val) && val >= lastXmrTipHeight;
+  } else {
+    btn.disabled = false;
+  }
+}
 
 function hideSeedBox() {
   if (seedHideTimer) {
@@ -89,6 +181,9 @@ function showView(viewId) {
   });
   $("lock-btn").classList.toggle("hidden", viewId !== "view-wallet");
   $("nodes-btn").classList.toggle("hidden", viewId !== "view-wallet");
+  if (viewId === "view-unlock") {
+    requestAnimationFrame(() => $("unlock-pin")?.focus());
+  }
 }
 
 function renderChainTabs() {
@@ -107,6 +202,11 @@ function renderChainTabs() {
     btn.textContent = `${chain.name} (${chain.symbol})`;
     btn.addEventListener("click", async () => {
       state.activeChainId = chain.id;
+      try {
+        history.replaceState(null, "", `#${chain.id}`);
+      } catch {
+        // Ignore in restricted environments
+      }
       $("send-result").classList.add("hidden");
       renderChainTabs();
       await renderActiveChain();
@@ -210,6 +310,11 @@ function renderPickerGrid(filterText = "") {
     item.textContent = `${chain.name} (${chain.symbol})`;
     item.addEventListener("click", async () => {
       state.activeChainId = chain.id;
+      try {
+        history.replaceState(null, "", `#${chain.id}`);
+      } catch {
+        // Ignore in restricted environments
+      }
       $("network-picker-modal").classList.add("hidden");
       renderChainTabs();
       await renderActiveChain();
@@ -451,8 +556,7 @@ function curateTabsForChain(chain) {
   $("send-result").classList.add("hidden");
   $("send-result").textContent = "";
   renderSavedAddresses(chain);
-  const canSendLive = chain.id !== "xmr";
-  $("send-broadcast-btn").classList.toggle("hidden", !canSendLive);
+  $("send-broadcast-btn").classList.remove("hidden");
 
   // Asset selector (native vs official ERC-20 / SPL / TRC-20 tokens on this chain)
   const assetWrap = $("send-asset-wrap");
@@ -504,6 +608,17 @@ async function renderActiveChain() {
   $("chain-source").textContent = getEffectiveRpcLabel(chain, rpcOverrides);
   $("new-subaddr-btn").classList.toggle("hidden", chain.id !== "xmr");
   $("xmr-subaddr-section").classList.toggle("hidden", chain.id !== "xmr");
+  $("xmr-sync-section").classList.toggle("hidden", chain.id !== "xmr");
+  if (chain.id === "xmr") {
+    const mig = migrateAndScrubPlaintextXmrStorage(envConfig.env, state.unlockedVault);
+    if (mig.migrated) {
+      await persistUpdatedVault(mig.payload);
+    }
+    const xmrState = getXmrVaultState(state.unlockedVault);
+    if (xmrState.restoreHeight !== null && !$("xmr-restore-height").value) {
+      $("xmr-restore-height").value = String(xmrState.restoreHeight);
+    }
+  }
 
   if (chain.id === "xmr" && !xmrShowPrimary && xmrSubaddrIndex === 0) {
     xmrSubaddrIndex = getNextUnusedIndex(state.unlockedVault);
@@ -525,20 +640,44 @@ async function renderActiveChain() {
     }
   }
 
+  const cacheKey = `${chain.id}:${address}`;
   const [bal, fees, history] = await Promise.all([
     chain.fetchBalance(address),
     chain.estimateFee(),
     chain.getHistory(address),
   ]);
 
-  $("chain-balance").textContent = `${bal.balance} ${bal.unit}`;
-  $("chain-sub").textContent = bal.confirmed;
+  if (chain.id === "xmr") {
+    const xmrState = getXmrVaultState(state.unlockedVault);
+    $("xmr-restore-height").value = xmrState.restoreHeight ? String(xmrState.restoreHeight) : "";
+    updateXmrScanControls();
+    if (xmrState.outputs.length > 0 || xmrState.history.length > 0) {
+      const xmrBal = summarizeXmrBalances(xmrState.outputs, lastXmrTipHeight);
+      $("chain-balance").textContent = `${xmrBal.totalXmr} ${chain.symbol}`;
+      if (xmrBal.lockedPico > 0n) {
+        const blkWord = xmrBal.minBlocksToUnlock === 1 ? "block" : "blocks";
+        $("chain-sub").textContent =
+          `Spendable: ${xmrBal.unlockedXmr} · Locked: ${xmrBal.lockedXmr} (${xmrBal.minBlocksToUnlock} ${blkWord} to unlock)`;
+      } else {
+        $("chain-sub").textContent = xmrState.lastScannedHeight
+          ? `Spendable: ${xmrBal.unlockedXmr} · Scanned to #${xmrState.lastScannedHeight}`
+          : bal.confirmed;
+      }
+      renderHistory(xmrState.history, chain.name, cacheKey);
+    } else {
+      $("chain-balance").textContent = `${bal.balance} ${bal.unit}`;
+      $("chain-sub").textContent = bal.confirmed;
+      renderHistory([], chain.name, cacheKey);
+    }
+  } else {
+    $("chain-balance").textContent = `${bal.balance} ${bal.unit}`;
+    $("chain-sub").textContent = bal.confirmed;
+    renderHistory(history, chain.name, cacheKey);
+  }
   $("fee-low").textContent = fees.low;
   $("fee-normal").textContent = fees.normal;
   $("fee-fast").textContent = fees.priority;
   $("chain-source").textContent = `${bal.source} · ${getEffectiveRpcLabel(chain, rpcOverrides)}`;
-  const cacheKey = `${chain.id}:${address}`;
-  renderHistory(history, chain.name, cacheKey);
 
   if (chain.id === "xmr") {
     await renderXmrSubaddresses(chain);
@@ -590,6 +729,39 @@ async function renderActiveChain() {
       }
     },
     async onUpdate(diff) {
+      if (state.unlockedVault && state.activeChainId === chain.id && diff.isMempoolBlock && chain.scanBlocks) {
+        // Hybrid XMR SSE: re-check lastScannedHeight through tip-1 to avoid propagation gaps
+        const prev = getXmrVaultState(state.unlockedVault);
+        const startHeight = prev.lastScannedHeight ? Math.max(0, prev.lastScannedHeight - 1) : null;
+        try {
+          const result = await chain.scanBlocks({
+            mnemonic: state.unlockedVault.mnemonic,
+            startHeight,
+            maxBlocks: 5,
+          });
+          lastXmrTipHeight = result.tipHeight;
+          const prevCount = prev.outputs.length;
+          const merged = mergeXmrScanResults(prev, result);
+          const updatedPayload = withUpdatedXmrVaultState(state.unlockedVault, merged);
+          await persistUpdatedVault(updatedPayload);
+          $("xmr-restore-height").value = merged.lastScannedHeight ? String(merged.lastScannedHeight) : "";
+          updateXmrScanControls();
+          $("chain-balance").textContent = `${merged.balanceXmr} ${chain.symbol}`;
+          $("chain-sub").textContent = `Scanned to #${merged.lastScannedHeight || result.scannedToHeight} (tip #${result.tipHeight})`;
+          renderHistory(merged.history, chain.name, cacheKey);
+          const toast = $("live-toast");
+          if (toast && merged.outputs.length > prevCount) {
+            const added = merged.outputs.length - prevCount;
+            toast.textContent = `New ${chain.name} deposit detected (${added} output${added === 1 ? "" : "s"}) — updated.`;
+            toast.classList.remove("hidden");
+            setTimeout(() => toast.classList.add("hidden"), 6000);
+          }
+        } catch {
+          // Non-fatal; manual Scan remains available
+        }
+        return;
+      }
+
       const toast = $("live-toast");
       if (toast) {
         toast.textContent = diff.isMempoolBlock
@@ -801,6 +973,49 @@ function bindEvents() {
   $("refresh-btn").addEventListener("click", async () => {
     resetAutoLock(handleAutoLock);
     await renderActiveChain();
+  });
+
+  $("xmr-restore-height").addEventListener("input", updateXmrScanControls);
+
+  $("xmr-scan-btn").addEventListener("click", async () => {
+    const chain = getChainById(state.activeChainId);
+    if (chain.id !== "xmr" || !chain.scanBlocks) return;
+    const btn = $("xmr-scan-btn");
+    const msg = $("xmr-scan-msg");
+    const rawHeight = $("xmr-restore-height").value.trim();
+    const startHeight = rawHeight === "" || rawHeight === "0" ? null : Number(rawHeight);
+    const maxBlocks = Math.min(100, Math.max(1, Number($("xmr-scan-count").value || 15)));
+
+    btn.disabled = true;
+    btn.textContent = "Scanning…";
+    msg.textContent = "Fetching Monero network tip…";
+    try {
+      const result = await chain.scanBlocks({
+        mnemonic: state.unlockedVault.mnemonic,
+        startHeight,
+        maxBlocks,
+        onProgress({ current, end, found }) {
+          msg.textContent = `Scanning block #${current} / #${end} (${found} owned output${found === 1 ? "" : "s"})…`;
+        },
+      });
+      lastXmrTipHeight = result.tipHeight;
+      const prev = getXmrVaultState(state.unlockedVault);
+      const merged = mergeXmrScanResults(prev, result);
+      const updatedPayload = withUpdatedXmrVaultState(state.unlockedVault, merged);
+      await persistUpdatedVault(updatedPayload);
+      $("xmr-restore-height").value = merged.lastScannedHeight ? String(merged.lastScannedHeight) : "";
+      $("chain-balance").textContent = `${merged.balanceXmr} ${chain.symbol}`;
+      $("chain-sub").textContent = `Scanned #${result.startHeight}–#${result.scannedToHeight} (tip #${result.tipHeight})`;
+      const addr = $("chain-address").textContent;
+      renderHistory(merged.history, chain.name, `${chain.id}:${addr}`);
+      msg.textContent = `Done! Scanned ${result.scannedCount} blocks (#${result.startHeight}–#${result.scannedToHeight}). Encrypted inside vault (${merged.outputs.length} output${merged.outputs.length === 1 ? "" : "s"}).`;
+    } catch (err) {
+      msg.textContent = `Scan failed: ${err.message}`;
+    } finally {
+      btn.textContent = "Scan";
+      updateXmrScanControls();
+    }
+    resetAutoLock(handleAutoLock);
   });
 
   $("xno-pocket-btn").addEventListener("click", async () => {
@@ -1119,7 +1334,7 @@ function bindEvents() {
         out.textContent = `Broadcasted!\nTX Hash: ${txHash}`;
         await renderActiveChain();
       } catch (err) {
-        out.textContent = `Send failed: ${err.message}`;
+        out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
         $("send-broadcast-btn").disabled = false;
       }
@@ -1169,7 +1384,7 @@ function bindEvents() {
         out.textContent = `Broadcasted!\nSignature: ${sig}`;
         await renderActiveChain();
       } catch (err) {
-        out.textContent = `Send failed: ${err.message}`;
+        out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
         $("send-broadcast-btn").disabled = false;
       }
@@ -1209,7 +1424,7 @@ function bindEvents() {
         out.textContent = `Broadcasted!\nTXID: ${txid}`;
         await renderActiveChain();
       } catch (err) {
-        out.textContent = `Send failed: ${err.message}`;
+        out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
         $("send-broadcast-btn").disabled = false;
       }
@@ -1271,7 +1486,7 @@ function bindEvents() {
         out.textContent = `Broadcasted!\nTXID: ${signedTx.txID}`;
         await renderActiveChain();
       } catch (err) {
-        out.textContent = `Send failed: ${err.message}`;
+        out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
         $("send-broadcast-btn").disabled = false;
       }
@@ -1316,7 +1531,7 @@ function bindEvents() {
         out.textContent = `Broadcasted!\nHash: ${bData?.hash || signed.txHash}`;
         await renderActiveChain();
       } catch (err) {
-        out.textContent = `Send failed: ${err.message}`;
+        out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
         $("send-broadcast-btn").disabled = false;
       }
@@ -1365,7 +1580,7 @@ function bindEvents() {
         out.textContent = `Broadcasted!\nHash: ${bData?.hash || signed.hash}`;
         await renderActiveChain();
       } catch (err) {
-        out.textContent = `Send failed: ${err.message}`;
+        out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
         $("send-broadcast-btn").disabled = false;
       }
@@ -1430,7 +1645,7 @@ function bindEvents() {
         out.textContent = `Broadcasted!\nHash: ${txHash}`;
         await renderActiveChain();
       } catch (err) {
-        out.textContent = `Send failed: ${err.message}`;
+        out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
         $("send-broadcast-btn").disabled = false;
       }
@@ -1468,7 +1683,108 @@ function bindEvents() {
         out.textContent = `Broadcasted!\nTXID: ${txid}`;
         await renderActiveChain();
       } catch (err) {
-        out.textContent = `Send failed: ${err.message}`;
+        out.textContent = `Send failed: ${err?.message || String(err)}`;
+      } finally {
+        $("send-broadcast-btn").disabled = false;
+      }
+      resetAutoLock(handleAutoLock);
+      return;
+    }
+
+    if (chain.id === "xmr") {
+      const to = $("send-to").value;
+      const amountStr = $("send-amount").value;
+      $("send-broadcast-btn").disabled = true;
+      out.textContent = "Validating Monero destination & loading WASM signer…";
+      try {
+        const cleanTo = validateXmrAddress(to, chain.networkName);
+        const amountPico = parseXmrToPiconero(amountStr);
+        const xmrState = getXmrVaultState(state.unlockedVault);
+        const xmrBal = summarizeXmrBalances(xmrState.outputs, lastXmrTipHeight);
+        const spendableOutputs = xmrBal.unlockedOutputs;
+        if (!spendableOutputs.length) {
+          if (xmrBal.lockedPico > 0n) {
+            const blkWord = xmrBal.minBlocksToUnlock === 1 ? "block" : "blocks";
+            throw new Error(
+              `Funds are locked (${xmrBal.lockedXmr} ${chain.symbol} unlocks in ${xmrBal.minBlocksToUnlock} ${blkWord}).`
+            );
+          }
+          throw new Error("No unspent Monero outputs available. Run Local Scanner first.");
+        }
+        if (amountPico > xmrBal.unlockedPico) {
+          const lockNote =
+            xmrBal.lockedPico > 0n
+              ? `, ${xmrBal.lockedXmr} locked for ${xmrBal.minBlocksToUnlock} blocks`
+              : "";
+          throw new Error(
+            `Insufficient spendable ${chain.symbol} (${xmrBal.unlockedXmr} unlocked${lockNote}).`
+          );
+        }
+        await ensureXmrWasmLoaded();
+        const fees = await chain.estimateFee();
+        const parsedFee = Number.parseFloat(String(fees.normal));
+        const feePerByte = Number.isFinite(parsedFee) && parsedFee > 0 ? Math.ceil(parsedFee) : 20000;
+
+        out.textContent = "Fetching decoy rings & signing RingCT transaction locally…";
+        const signed = await chain.prepareAndSignTx({
+          mnemonic: state.unlockedVault.mnemonic,
+          destination: cleanTo,
+          amountStr,
+          feePerByte,
+          scannedOutputs: spendableOutputs,
+          totalChainOutputs: Math.max(...spendableOutputs.map((o) => Number(o.globalOutputIndex || 0))) + 100,
+        });
+        const ok = await showVintageConfirm({
+          title: `Confirm Monero ${chain.networkName} Send`,
+          subtitle: "Signed locally with RingCT / Bulletproofs+. Review before broadcasting.",
+          rows: [
+            ["To", `${cleanTo.slice(0, 14)}…${cleanTo.slice(-8)}`],
+            ["Amount", `${amountStr} ${chain.symbol}`],
+            ["Fee", `${formatPiconero(signed.fee_piconero)} ${chain.symbol}`],
+            ["Network", chain.networkName],
+          ],
+          confirmLabel: "Broadcast",
+          cancelLabel: "Cancel",
+        });
+        if (!ok) {
+          out.textContent = "Cancelled — transaction was NOT broadcast.";
+          return;
+        }
+        await chain.broadcastTx(signed.tx_as_hex);
+        const spentKeys = new Set(spendableOutputs.map((o) => `${o.txHash}:${o.outputIndex}`));
+        const markedOutputs = xmrState.outputs.map((o) =>
+          spentKeys.has(`${o.txHash}:${o.outputIndex}`)
+            ? { ...o, spent: true, spentTxHash: signed.tx_hash }
+            : o
+        );
+        const outgoingEntry = {
+          id: `${signed.tx_hash.slice(0, 10)}…${signed.tx_hash.slice(-6)}`,
+          fullId: signed.tx_hash,
+          dedupeKey: `${signed.tx_hash}:out`,
+          direction: "out",
+          amount: `-${amountStr} ${chain.symbol}`,
+          status: "Pending · Mempool",
+          confirmed: false,
+          time: new Date().toLocaleString(),
+          fee: `${formatPiconero(signed.fee_piconero)} ${chain.symbol}`,
+        };
+        const mergedOut = mergeXmrScanResults(
+          { ...xmrState, outputs: markedOutputs },
+          {
+            outputs: [],
+            history: [outgoingEntry],
+            scannedToHeight: 0,
+          }
+        );
+        await persistUpdatedVault(withUpdatedXmrVaultState(state.unlockedVault, mergedOut));
+        await renderActiveChain();
+        out.classList.remove("hidden");
+        out.textContent =
+          `Broadcasted to Monero ${chain.networkName}!\n` +
+          `TX Hash: ${signed.tx_hash}\n` +
+          `Fee: ${formatPiconero(signed.fee_piconero)} ${chain.symbol}`;
+      } catch (err) {
+        out.textContent = `Send failed: ${err?.message || String(err)}`;
       } finally {
         $("send-broadcast-btn").disabled = false;
       }
@@ -1477,7 +1793,7 @@ function bindEvents() {
     }
 
     if (chain.id !== "btc" && chain.id !== "ltc") {
-      out.textContent = "Monero sending is not enabled yet. Export your keys under Backup to spend in Feather Wallet.";
+      out.textContent = "Sending is not enabled for this chain yet.";
       return;
     }
 
@@ -1686,6 +2002,12 @@ function setupNodesModal() {
     close();
     await renderActiveChain();
   });
+}
+
+// Restore active blockchain from URL hash (e.g. #xmr, #ton, #sol) — stays 100% local (never sent in HTTP)
+const initialHashChain = String(window.location.hash || "").replace(/^#/, "").toLowerCase();
+if (initialHashChain && CHAINS.some((c) => c.id === initialHashChain)) {
+  state.activeChainId = initialHashChain;
 }
 
 bindEvents();

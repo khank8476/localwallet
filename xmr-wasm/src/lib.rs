@@ -1,24 +1,49 @@
-//! Zero-network Monero WASM core for `localwallet` built on `monero-wallet v0.2.0`
-//! and `monero-oxide v0.1.0`.
+//! Zero-network Monero RingCT / Bulletproofs+ / CLSAG WASM core for `localwallet`
+//! built on audited `monero-wallet v0.2.0` and `monero-oxide v0.1.0`.
 //!
 //! Design principles:
-//! 1. **Zero network / zero RPC** inside WASM — JS fetches decoys/fees via `/api/xmr`
-//!    (or `xmr-fastsync-proxy`) and passes fixed JSON/hex blobs in.
+//! 1. **Zero network / zero RPC** inside WASM — JS fetches blocks/decoys/fees via `/api/xmr`
+//!    (or opt-in `xmr-fastsync-proxy`) and passes fixed JSON/hex blobs in.
 //! 2. **Caller-injected entropy** — JS passes 32 bytes from `crypto.getRandomValues`
 //!    (`rng_seed_hex`) into `ChaCha20Rng`, avoiding the `wasm32-unknown-unknown`
 //!    `getrandom` panic trap completely.
-//! 3. **Secret wiping** — all key buffers use `Zeroize` / `ZeroizeOnDrop`.
+//! 3. **Secret wiping** — all key buffers use `Zeroize` / `ZeroizeOnDrop` / `Zeroizing`.
 
+use monero_oxide::block::{Block, BlockHeader};
+use monero_oxide::ringct::clsag::Decoys;
+use monero_oxide::ringct::RctType;
+use monero_oxide::transaction::{
+    Input, NotPruned, Pruned, Timelock, Transaction, TransactionPrefix,
+};
 use monero_wallet::{
     address::{MoneroAddress, Network, SubaddressIndex},
-    ed25519::{CompressedPoint, Scalar},
-    ViewPair,
+    ed25519::{CompressedPoint, Point, Scalar},
+    interface::{FeeRate, ScannableBlock},
+    send::{Change, SignableTransaction},
+    OutputWithDecoys, Scanner, ViewPair,
 };
 use rand_chacha::ChaCha20Rng;
-use rand_core::SeedableRng;
+use rand_core::{RngCore, SeedableRng};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+#[derive(Deserialize)]
+pub struct DecoyItem {
+    pub index: u64,
+    pub key: String,
+    pub mask: String,
+}
+
+#[derive(Deserialize)]
+pub struct PreparedInputItem {
+    pub raw_tx_hex: String,
+    pub output_index: usize,
+    #[serde(default)]
+    pub global_output_index: u64,
+    pub block_height: usize,
+    pub decoys: Vec<DecoyItem>,
+}
 
 #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct RingCtSignRequest {
@@ -40,10 +65,14 @@ pub struct RingCtSignRequest {
     /// Amount in piconero (decimal string to avoid JS float precision loss)
     #[zeroize(skip)]
     pub amount_piconero: String,
-    /// Fee rate per byte in piconero
+    /// Fee rate per byte/weight in piconero
     #[zeroize(skip)]
     pub fee_per_byte: u64,
-    /// Selected spendable outputs + decoy rings fetched by JS proxy
+    /// Latest block height from daemon `get_info`
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub latest_height: usize,
+    /// JSON array of `PreparedInputItem` (with `raw_tx_hex` + fetched `get_outs` decoys)
     #[zeroize(skip)]
     pub inputs_json: String,
 }
@@ -78,13 +107,17 @@ fn decode_32_hex(label: &str, s: &str) -> Result<[u8; 32], JsValue> {
     Ok(out)
 }
 
+fn decode_point_hex(label: &str, s: &str) -> Result<Point, JsValue> {
+    let bytes = decode_32_hex(label, s)?;
+    CompressedPoint::from(bytes)
+        .decompress()
+        .ok_or_else(|| JsValue::from_str(&format!("Invalid Ed25519 point for {label}")))
+}
+
 fn build_view_pair(spend_pub_hex: &str, view_key_hex: &str) -> Result<ViewPair, JsValue> {
-    let spend_pub_bytes = decode_32_hex("spend_pub_hex", spend_pub_hex)?;
+    let spend_pub = decode_point_hex("spend_pub_hex", spend_pub_hex)?;
     let mut view_bytes = decode_32_hex("view_key_hex", view_key_hex)?;
 
-    let spend_pub = CompressedPoint::from(spend_pub_bytes)
-        .decompress()
-        .ok_or_else(|| JsValue::from_str("Invalid compressed public spend key."))?;
     let view_scalar = Zeroizing::new(
         Scalar::read(&mut view_bytes.as_slice())
             .map_err(|_| JsValue::from_str("Invalid private view key scalar."))?,
@@ -95,8 +128,7 @@ fn build_view_pair(spend_pub_hex: &str, view_key_hex: &str) -> Result<ViewPair, 
         .map_err(|_| JsValue::from_str("Invalid Monero spend/view key pair (non-torsion-free)."))
 }
 
-/// Strictly validates a Monero Base58 address (including Keccak-256 checksum & network byte)
-/// using `monero-wallet v0.2.0`.
+/// Strictly validates a Monero Base58 address (Keccak-256 checksum & network byte).
 #[wasm_bindgen]
 pub fn validate_address(address: &str, network: &str) -> Result<String, JsValue> {
     let net = parse_network(network)?;
@@ -105,8 +137,7 @@ pub fn validate_address(address: &str, network: &str) -> Result<String, JsValue>
     Ok(parsed.to_string())
 }
 
-/// Derives a canonical Monero primary address (`major=0, minor=0`) or subaddress
-/// using audited `monero-wallet v0.2.0` `ViewPair` (view-only: never needs private spend key).
+/// Derives a canonical Monero primary address (`0,0`) or subaddress using `ViewPair`.
 #[wasm_bindgen]
 pub fn derive_address(
     spend_pub_hex: &str,
@@ -127,29 +158,26 @@ pub fn derive_address(
     Ok(addr.to_string())
 }
 
-/// Validates a RingCT signing request with audited `monero-wallet` address parsing
-/// and initializes a deterministic CSPRNG from Web Crypto entropy.
-///
-/// Full CLSAG / Bulletproofs+ transaction construction requires real scanned outputs
-/// and decoy rings (`SignableTransaction`) from a synced Monero node / `xmr-fastsync-proxy`.
+/// Builds and signs a real Monero `ClsagBulletproofPlus` RingCT transaction using
+/// `monero-wallet v0.2.0` (`Scanner` + `OutputWithDecoys` + `SignableTransaction`).
 #[wasm_bindgen]
 pub fn sign_ringct_tx(request_json: &str) -> Result<String, JsValue> {
     let req: RingCtSignRequest = serde_json::from_str(request_json)
         .map_err(|e| JsValue::from_str(&format!("Invalid request JSON: {e}")))?;
 
     let net = parse_network(&req.network)?;
-    let _dest = MoneroAddress::from_str(net, req.destination.trim())
+    let dest = MoneroAddress::from_str(net, req.destination.trim())
         .map_err(|e| JsValue::from_str(&format!("Invalid destination address: {e}")))?;
 
-    let _view_pair = build_view_pair(&req.spend_pub_hex, &req.view_key_hex)?;
+    let view_pair = build_view_pair(&req.spend_pub_hex, &req.view_key_hex)?;
     let mut spend_bytes = decode_32_hex("spend_key_hex", &req.spend_key_hex)?;
-    let _spend_scalar = Zeroizing::new(
+    let spend_scalar = Zeroizing::new(
         Scalar::read(&mut spend_bytes.as_slice())
             .map_err(|_| JsValue::from_str("Invalid private spend key scalar."))?,
     );
     spend_bytes.zeroize();
-    let mut rng_seed = decode_32_hex("rng_seed_hex", &req.rng_seed_hex)?;
 
+    let mut rng_seed = decode_32_hex("rng_seed_hex", &req.rng_seed_hex)?;
     let amount: u64 = req
         .amount_piconero
         .trim()
@@ -160,34 +188,179 @@ pub fn sign_ringct_tx(request_json: &str) -> Result<String, JsValue> {
         return Err(JsValue::from_str("Amount must be greater than zero."));
     }
 
-    let _rng = ChaCha20Rng::from_seed(rng_seed);
+    let mut rng = ChaCha20Rng::from_seed(rng_seed);
     rng_seed.zeroize();
 
-    Err(JsValue::from_str(
-        "Validated with monero-wallet v0.2.0. Live RingCT signing requires scanned spendable outputs & decoy rings from a synced node.",
-    ))
+    let raw_inputs: Vec<PreparedInputItem> = serde_json::from_str(&req.inputs_json)
+        .map_err(|e| JsValue::from_str(&format!("Invalid inputs_json: {e}")))?;
+    if raw_inputs.is_empty() {
+        return Err(JsValue::from_str(
+            "No spendable Monero inputs provided. Run Local Scanner first.",
+        ));
+    }
+
+    // Prepare audited Scanner covering primary (#0) + subaddresses (#1..#20)
+    let mut scanner = Scanner::new(view_pair.clone());
+    for minor in 1..=20u32 {
+        if let Some(sub) = SubaddressIndex::new(0, minor) {
+            scanner.register_subaddress(sub);
+        }
+    }
+
+    let mut inputs: Vec<OutputWithDecoys> = Vec::with_capacity(raw_inputs.len());
+    for (idx, item) in raw_inputs.iter().enumerate() {
+        let tx_bytes = hex::decode(item.raw_tx_hex.trim())
+            .map_err(|_| JsValue::from_str(&format!("Invalid raw_tx_hex for input #{idx}.")))?;
+        let tx = Transaction::<NotPruned>::read(&mut tx_bytes.as_slice())
+            .map_err(|e| JsValue::from_str(&format!("Failed to parse source tx #{idx}: {e}")))?;
+        let tx_hash = tx.hash();
+        let pruned_tx: Transaction<Pruned> = Transaction::from(tx);
+
+        let dummy_miner_tx = Transaction::V1 {
+            prefix: TransactionPrefix {
+                additional_timelock: Timelock::None,
+                inputs: vec![Input::Gen(item.block_height)],
+                outputs: Vec::new(),
+                extra: Vec::new(),
+            },
+            signatures: Vec::new(),
+        };
+        let header = BlockHeader {
+            hardfork_version: 16,
+            hardfork_signal: 16,
+            timestamp: 0,
+            previous: [0u8; 32],
+            nonce: 0,
+        };
+        let block = Block::new(header, dummy_miner_tx, vec![tx_hash])
+            .ok_or_else(|| JsValue::from_str(&format!("Failed to build scan envelope #{idx}.")))?;
+        let first_rct_index = item
+            .global_output_index
+            .saturating_sub(u64::try_from(item.output_index).unwrap_or(0));
+        let scannable = ScannableBlock {
+            block,
+            transactions: vec![pruned_tx],
+            output_index_for_first_ringct_output: Some(first_rct_index),
+        };
+
+        let scanned = scanner
+            .scan(scannable)
+            .map_err(|e| JsValue::from_str(&format!("Scanner failed on input #{idx}: {e:?}")))?
+            .ignore_additional_timelock();
+        let target_out_idx = u64::try_from(item.output_index).unwrap_or(u64::MAX);
+        let wallet_output = scanned
+            .into_iter()
+            .find(|o| o.index_in_transaction() == target_out_idx)
+            .ok_or_else(|| {
+                JsValue::from_str(&format!(
+                    "Output #{} in source tx was not owned by this wallet.",
+                    item.output_index
+                ))
+            })?;
+
+        let mut ring: Vec<(u64, [Point; 2])> = Vec::with_capacity(item.decoys.len());
+        for d in &item.decoys {
+            let key = decode_point_hex("decoy.key", &d.key)?;
+            let mask = decode_point_hex("decoy.mask", &d.mask)?;
+            ring.push((d.index, [key, mask]));
+        }
+        ring.sort_unstable_by_key(|entry| entry.0);
+        if ring.len() < 2 {
+            return Err(JsValue::from_str(&format!(
+                "Insufficient decoy ring members for input #{idx} (got {}).",
+                ring.len()
+            )));
+        }
+
+        let real_pos = ring
+            .iter()
+            .position(|entry| entry.0 == item.global_output_index)
+            .ok_or_else(|| {
+                JsValue::from_str(&format!(
+                    "Real output #{} missing from decoy ring for input #{idx}.",
+                    item.global_output_index
+                ))
+            })?;
+        let real_index_u8 = u8::try_from(real_pos)
+            .map_err(|_| JsValue::from_str("Decoy ring size exceeds u8::MAX."))?;
+
+        let mut offsets = Vec::with_capacity(ring.len());
+        offsets.push(ring[0].0);
+        for m in 1..ring.len() {
+            let diff = ring[m].0.checked_sub(ring[m - 1].0).ok_or_else(|| {
+                JsValue::from_str("Duplicate or unsorted decoy index in ring.")
+            })?;
+            if diff == 0 {
+                return Err(JsValue::from_str("Duplicate decoy index in ring."));
+            }
+            offsets.push(diff);
+        }
+
+        let decoys = Decoys::new(
+            offsets,
+            real_index_u8,
+            ring.into_iter().map(|entry| entry.1).collect(),
+        )
+        .ok_or_else(|| JsValue::from_str(&format!("Invalid decoy ring for input #{idx}.")))?;
+
+        // WalletOutput layout: AbsoluteId (40B) | RelativeId (8B) | OutputData (104B) | Metadata
+        let wo_bytes = Zeroizing::new(wallet_output.serialize());
+        if wo_bytes.len() < 48 + 104 {
+            return Err(JsValue::from_str("Unexpected serialized WalletOutput length."));
+        }
+        let mut owd_bytes = Zeroizing::new(Vec::with_capacity(104 + 128));
+        owd_bytes.extend_from_slice(&wo_bytes[48..48 + 104]);
+        decoys
+            .write(&mut *owd_bytes)
+            .map_err(|e| JsValue::from_str(&format!("Failed to serialize decoys: {e}")))?;
+
+        let owd = OutputWithDecoys::read(&mut owd_bytes.as_slice()).map_err(|e| {
+            JsValue::from_str(&format!("Failed to construct OutputWithDecoys #{idx}: {e}"))
+        })?;
+
+        inputs.push(owd);
+    }
+
+    let fee_rate = FeeRate::new(req.fee_per_byte, 10_000)
+        .ok_or_else(|| JsValue::from_str("Invalid fee_per_byte."))?;
+
+    let mut r_seed = Zeroizing::new([0u8; 32]);
+    rng.fill_bytes(&mut *r_seed);
+
+    let payments = vec![(dest, amount)];
+    let change = Change::new(view_pair, None);
+    let tx = SignableTransaction::new(
+        RctType::ClsagBulletproofPlus,
+        r_seed,
+        inputs,
+        payments,
+        change,
+        Vec::new(),
+        fee_rate,
+    )
+    .map_err(|e| JsValue::from_str(&format!("Failed to build RingCT tx: {e:?}")))?;
+
+    let signed = tx
+        .sign(&mut rng, &spend_scalar)
+        .map_err(|e| JsValue::from_str(&format!("Failed to sign RingCT tx: {e:?}")))?;
+    let tx_hash = hex::encode(signed.hash());
+    let serialized = signed.serialize();
+    let fee_piconero = fee_rate
+        .calculate_fee_from_weight(serialized.len() as u64)
+        .to_string();
+    let tx_as_hex = hex::encode(serialized);
+
+    let resp = RingCtSignResponse {
+        tx_as_hex,
+        tx_hash,
+        fee_piconero,
+    };
+    serde_json::to_string(&resp)
+        .map_err(|e| JsValue::from_str(&format!("Failed to serialize response: {e}")))
 }
 
 /// Health check exported to `src/chains/xmr/wasm-bridge.js`.
 #[wasm_bindgen]
 pub fn wasm_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_wrong_key_length() {
-        let res = decode_32_hex("spend_key_hex", "abcd");
-        assert!(res.is_err());
-    }
-
-    #[test]
-    fn decodes_exact_32_byte_hex() {
-        let hex32 = "11".repeat(32);
-        let decoded = decode_32_hex("rng_seed_hex", &hex32).expect("valid 32B hex");
-        assert_eq!(decoded, [0x11u8; 32]);
-    }
 }

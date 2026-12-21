@@ -4,6 +4,12 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import xmrHandler from "../api/xmr.js";
+import { mnemonicToSeed } from "../src/core/seed.js";
+import {
+  bip39SeedToXmrSeed32,
+  deriveMoneroKeysFromSeed,
+  deriveMoneroSubaddress,
+} from "../src/chains/xmr/keys.js";
 import {
   parseXmrToPiconero,
   prepareMoneroSignRequest,
@@ -66,6 +72,28 @@ test("compiled XMR WASM loads and validates requests safely", async (t) => {
   }
   if (typeof wasmMod.derive_address === "function") {
     assert.throws(() => deriveXmrAddressWasm("bad", "bad", "mainnet", 0, 0));
+
+    // Bit-for-bit cross-check: audited Rust monero-wallet v0.2.0 vs JS derivation
+    const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+    const bip = await mnemonicToSeed(
+      "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    );
+    for (const [net, derivPath] of [
+      ["mainnet", "m/44'/128'/0'/0/0"],
+      ["stagenet", "m/44'/1'/0'/0/0"],
+    ]) {
+      const xseed = bip39SeedToXmrSeed32(bip, derivPath, net);
+      const keys = deriveMoneroKeysFromSeed(xseed, net);
+
+      const rustPrimary = deriveXmrAddressWasm(toHex(keys.spendPub), toHex(keys.viewSec), net, 0, 0);
+      assert.equal(rustPrimary, keys.address, `${net} primary address must match Rust monero-wallet bit-for-bit`);
+      assert.equal(validateXmrAddressWasm(keys.address, net), keys.address);
+
+      const jsSub1 = deriveMoneroSubaddress(keys, 0, 1, net);
+      const rustSub1 = deriveXmrAddressWasm(toHex(keys.spendPub), toHex(keys.viewSec), net, 0, 1);
+      assert.equal(rustSub1, jsSub1, `${net} subaddress #1 must match Rust monero-wallet bit-for-bit`);
+      assert.equal(validateXmrAddressWasm(jsSub1, net), jsSub1);
+    }
   }
 });
 

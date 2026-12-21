@@ -21,6 +21,31 @@ export function isXmrWasmReady() {
 }
 
 /**
+ * Lazily loads the compiled `monero-wallet v0.2.0` WASM module in the browser
+ * (only when the user clicks Send on Monero — keeps initial page load instant).
+ */
+export async function ensureXmrWasmLoaded() {
+  if (loadedWasm) return loadedWasm;
+  const jsUrl = "/assets/localwallet_xmr_wasm.js";
+  const wasmUrl = "/assets/localwallet_xmr_wasm_bg.wasm";
+  const mod = await import(/* @vite-ignore */ jsUrl);
+  await mod.default({ module_or_path: wasmUrl });
+  registerXmrWasm({
+    version: mod.wasm_version(),
+    validateAddress: mod.validate_address,
+    deriveAddress: mod.derive_address,
+    signRingCtTx: (params) => {
+      try {
+        return JSON.parse(mod.sign_ringct_tx(JSON.stringify(params)));
+      } catch (err) {
+        throw new Error(err?.message || String(err));
+      }
+    },
+  });
+  return loadedWasm;
+}
+
+/**
  * Validates a Monero address via the loaded `monero-wallet v0.2.0` WASM module.
  */
 export function validateXmrAddressWasm(address, network = "mainnet") {

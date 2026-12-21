@@ -465,7 +465,6 @@ select:focus {
   flex-wrap: nowrap;
   overflow-x: auto;
   padding-bottom: 6px;
-  scroll-snap-type: x proximity;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
@@ -908,4 +907,35 @@ footer {
   .brand p {
     font-size: 0.72rem;
   }
+}
+
+.confirm-rows {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.confirm-rows .detail-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--border, #d8cfc0);
+  font-size: 0.92rem;
+}
+
+.confirm-rows .detail-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.confirm-rows .detail-row .mono {
+  text-align: right;
+  word-break: break-all;
+}
+
+.confirm-actions {
+  margin-top: 18px;
 }

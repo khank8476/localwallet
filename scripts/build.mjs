@@ -35,8 +35,12 @@ fs.copyFileSync(
   path.join(DIST, "assets/favicon.svg")
 );
 const xmrWasmSrc = path.join(ROOT, "src/chains/xmr/wasm/localwallet_xmr_wasm_bg.wasm");
+const xmrWasmJsSrc = path.join(ROOT, "src/chains/xmr/wasm/localwallet_xmr_wasm.js");
 if (fs.existsSync(xmrWasmSrc)) {
   fs.copyFileSync(xmrWasmSrc, path.join(DIST, "assets/localwallet_xmr_wasm_bg.wasm"));
+}
+if (fs.existsSync(xmrWasmJsSrc)) {
+  fs.copyFileSync(xmrWasmJsSrc, path.join(DIST, "assets/localwallet_xmr_wasm.js"));
 }
 fs.copyFileSync(path.join(ROOT, "_headers"), path.join(DIST, "_headers"));
 

@@ -72,7 +72,7 @@
         <p>Enter your PIN to unlock your local vault.</p>
         <form id="unlock-form" class="form-box-sm">
           <label for="unlock-pin">PIN or Passphrase</label>
-          <input id="unlock-pin" type="password" autocomplete="current-password" enterkeyhint="go" />
+          <input id="unlock-pin" type="password" autocomplete="current-password" enterkeyhint="go" autofocus />
           <div class="btn-row">
             <button id="unlock-btn" class="btn-primary" type="submit">Unlock</button>
             <button id="wipe-btn" class="btn-danger" type="button">Erase</button>
@@ -87,7 +87,7 @@
         <div class="network-bar">
           <div class="chain-tabs" id="chain-tabs" role="tablist" aria-label="Networks"></div>
           <button id="open-picker-btn" class="btn-secondary picker-trigger" type="button" aria-haspopup="dialog" aria-controls="network-picker-modal">
-            All (16)
+            All (17)
           </button>
         </div>
 
@@ -168,6 +168,25 @@
               <div id="token-section" class="token-section hidden">
                 <label class="label-spaced">Tokens on this network</label>
                 <div id="token-list"></div>
+              </div>
+
+              <!-- XMR-only local restore-height block scanner -->
+              <div id="xmr-sync-section" class="token-section hidden">
+                <div class="card-head">
+                  <label for="xmr-restore-height">Local Scanner (Restore Height)</label>
+                </div>
+                <div class="book-save-row">
+                  <input id="xmr-restore-height" type="number" min="1" step="1" autocomplete="off" placeholder="Block height (blank = latest)" />
+                  <select id="xmr-scan-count" aria-label="Blocks to scan">
+                    <option value="15">Last 15 blocks</option>
+                    <option value="50">Last 50 blocks</option>
+                    <option value="100">Last 100 blocks</option>
+                  </select>
+                  <button id="xmr-scan-btn" class="btn-secondary" type="button">Scan</button>
+                </div>
+                <div id="xmr-scan-msg" class="muted book-msg">
+                  Blank scans backwards from tip by the selected count. Your view key never leaves your browser.
+                </div>
               </div>
 
               <!-- XMR-only Feather-style encrypted subaddress manager -->
@@ -297,6 +316,21 @@
             <button id="nodes-reset-btn" class="btn-secondary" type="button">Use Default</button>
           </div>
           <div id="nodes-msg" class="error-box"></div>
+        </div>
+      </div>
+
+      <!-- Vintage Transaction Confirm Modal -->
+      <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+        <div class="modal-card">
+          <div class="card-head">
+            <h3 id="confirm-title">Confirm Transaction</h3>
+          </div>
+          <p id="confirm-subtitle" class="muted sub-lead"></p>
+          <div id="confirm-rows" class="detail-list confirm-rows"></div>
+          <div class="btn-row btn-row-start confirm-actions">
+            <button id="confirm-ok-btn" class="btn-primary" type="button">Broadcast</button>
+            <button id="confirm-cancel-btn" class="btn-secondary" type="button">Cancel</button>
+          </div>
         </div>
       </div>
 
