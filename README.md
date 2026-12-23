@@ -47,7 +47,14 @@ npm test       # Run all 111 unit & security tests
 npm run build  # Bundle the static app into dist/app.js
 ```
 
-> **Monero RingCT WASM:** `src/chains/xmr/wasm/` is gitignored so the repository stays pure source code. To enable local Monero RingCT signing, install Rust + `wasm-pack` and run `wasm-pack build --target web --release --out-dir ../src/chains/xmr/wasm` inside `xmr-wasm/`. All other 16 chains work immediately with just Node.js 22+.
+> **Monero RingCT WASM included:** The compiled zero-network `monero-oxide` / `monero-wallet` WASM artifacts (`src/chains/xmr/wasm/localwallet_xmr_wasm_bg.wasm` + `.js`, ~750 KB) are committed so **all 17 chains work out of the box** on both Vercel and a fresh `git clone`—no Rust toolchain required to run.
+>
+> **Verify / rebuild from source:**
+> ```bash
+> cd xmr-wasm
+> wasm-pack build --target web --release --out-dir ../src/chains/xmr/wasm
+> ```
+> Current `localwallet_xmr_wasm_bg.wasm` SHA-256: `8d762f8d2d9214a4e9183c9a73a699d2806f3b9de78d5d11c04718c25c6f339a`.
 
 ## Good to Know
 

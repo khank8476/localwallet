@@ -8,5 +8,8 @@ dist/
 .DS_Store
 Thumbs.db
 xmr-wasm/target/
-src/chains/xmr/wasm/
+# Keep only the two runtime XMR WASM artifacts tracked for out-of-the-box Vercel & clone builds
+src/chains/xmr/wasm/*
+!src/chains/xmr/wasm/localwallet_xmr_wasm_bg.wasm
+!src/chains/xmr/wasm/localwallet_xmr_wasm.js
 
